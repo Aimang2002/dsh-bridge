@@ -47,7 +47,20 @@ flowchart LR
 git+https://github.com/Aimang2002/dsh-bridge.git#84ed4d2794cd6f2d3e1f56c445a4a56a9ba646bf&path:/plugin
 ```
 
-或者把上面这串贴进 **插件** › **添加插件**。也可以克隆仓库后指向 `plugin/` 目录。
+或者把上面这串贴进 **插件** › **添加插件**。
+
+**本机开发用本地链接安装**，改完代码直接生效（HMR 重载 profile 配置；
+换了 JS 模块则需重启应用）：
+
+```bash
+# profile 里记录为 link:，指向本目录
+# 在插件页把 plugin/ 目录加进来即可，或：
+#   plugin_manager install_bundle <本仓库绝对路径>/plugin
+```
+
+用 link 安装时 `~/.dsh/profiles/desktop/node_modules/@local/dsh-external-bridge`
+是指向本目录的符号链接，所以编辑 `plugin/index.js` 就是编辑实际运行的代码。
+换成 git spec 安装则会变成独立副本，本地改动不再生效。
 
 ### 接入 MCP
 
