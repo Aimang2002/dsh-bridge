@@ -50,3 +50,27 @@ UI itself, because the market bundle is not enabled in this profile.
   bounded to `<0.3.0`. Expect breakage on a DSH minor release.
 - If the goal is only *your other machines*, you do not need a market at all: a
   private repo plus the same `git+…` install spec reaches it without publishing.
+
+## Published
+
+Index URL (add this under **Discover**):
+
+```
+https://raw.githubusercontent.com/Aimang2002/dsh-bridge/main/market/index.json
+```
+
+Repository: <https://github.com/Aimang2002/dsh-bridge>
+
+The listing pins commit `84ed4d2`, so every install resolves to exactly that tree.
+Updating the plugin means: commit, then rebuild the index with the new SHA and push.
+
+Direct install without the market (paste into **Plugins** › **Add plugin**, or pass to
+`plugin_manager` `install_bundle`):
+
+```
+git+https://github.com/Aimang2002/dsh-bridge.git#84ed4d2794cd6f2d3e1f56c445a4a56a9ba646bf&path:/plugin
+```
+
+Verified end to end: the public raw URL returns the index (HTTP 200), DSH's own
+`parseMarketIndex` accepts it, and installing from the resolved spec over the public
+internet loaded the bundle and served its route.
