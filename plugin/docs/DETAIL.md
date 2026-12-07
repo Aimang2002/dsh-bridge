@@ -3,6 +3,8 @@
 Let another agent — Claude Code, Codex, or any script — drive a DeepSeek Harness
 conversation that stays visible in this app.
 
+**English** | [中文](DETAIL.zh.md)
+
 ## What makes this different from the ACP and SDK profiles
 
 Those profiles are automation surfaces. They run in their own process, they have
@@ -128,3 +130,9 @@ reverse proxy rather than exposing the listener directly.
   turn ended; queueing more work is the caller's job.
 - **A turn can outlive the HTTP call.** `timeoutMs` bounds the wait, not the work:
   past it the call returns `pending: true` and the turn keeps running.
+
+## Note: no diagrams here
+
+This page is rendered inside the app, and the DeepSeek Harness installation has no
+Mermaid renderer anywhere, so it carries no diagrams. The Mermaid graphs in the
+repository README render on GitHub.

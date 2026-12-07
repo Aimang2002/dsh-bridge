@@ -1,154 +1,219 @@
-# dsh-bridge — let Claude Code drive DeepSeek Harness
+# dsh-bridge
 
-Three pieces, one loop:
+让别的智能体（Claude Code、Codex、任何 MCP 客户端）驾驭 DeepSeek Harness，
+而且整个对话在界面里看得见、点得进去、随时能插手。
 
-```
-you → Claude Code (main, does QC) → dsh-worker subagent → dsh-run → dsh --profile acp → DeepSeek
-                                                                          ↓
-you ← Claude Code (verified report) ←──────── DSH's answer (verbatim) ←────┘
-```
+**中文** | [English](README.en.md)
 
-## Files
+## 为什么需要它
 
-| Path | Role |
-|---|---|
-| `dsh-run.mjs` | ACP client CLI. Spawns `dsh --profile acp`, runs one turn, prints the answer. |
-| `~/.claude/agents/dsh-worker.md` | Claude Code subagent that dispatches to `dsh-run` and reports back. |
-| `~/.dsh/profiles/acp/cordis.patch.yml` | Points the `acp` profile at the same model route as the desktop profile. |
+DeepSeek Harness 自带的 `acp` 和 `sdk` profile 是**纯自动化接口**：独立进程、没有界面。
+它们的 README 明确写着，需要人看计划卡片、todo、审批弹窗时请避开。
+这样起的会话在应用里是看不见的——你只能等结果。
 
-## Use it
+如果你想要的是「Claude Code 派活，我全程看着 DeepSeek 干活，做完 Claude Code 品控再报给我」，
+那就需要下面两种形态中的一种。
 
-In Claude Code, just ask — it picks the subagent up:
-
-> 用 dsh-worker 在 /path/to/project 里实现 X，做完了我来验。
-
-Or call the bridge directly:
-
-```bash
-node ~/Documents/deepseek-harness/dsh-bridge/dsh-run.mjs \
-  --cwd /path/to/project \
-  --task "Add retry handling to src/fetch.ts and run the tests."
+```mermaid
+flowchart LR
+    subgraph A["形态 A · ACP 客户端"]
+        A1["你的智能体"] --> A2["dsh-run.mjs"] --> A3["dsh --profile acp<br/>独立进程"]
+        A3 -.->|"界面里看不到"| A4["看不见的会话"]
+    end
+    subgraph B["形态 B · Host 插件"]
+        B1["你的智能体"] --> B2["MCP 服务器"] --> B3["Host 插件<br/>跑在应用进程内"]
+        B3 --> B4["侧边栏可见的会话"]
+    end
 ```
 
-Continue the same DSH thread (this is what makes QC rounds work):
-
-```bash
-node ~/Documents/deepseek-harness/dsh-bridge/dsh-run.mjs \
-  --cwd /path/to/project \
-  --session <id-from-stderr> \
-  --task "Your fix passes the first two tests but breaks test_api. Fix that."
-```
-
-Find resumable sessions for a workspace:
-
-```bash
-node ~/Documents/deepseek-harness/dsh-bridge/dsh-run.mjs --cwd /path/to/project --list
-```
-
-## Contract
-
-- **stdout** — the agent's final text only. `--json` switches to line-delimited events.
-- **stderr** — progress (`[tool] ▶ read`, `[usage] …`) and `[dsh] session=<id>`.
-- **exit** — `0` when the turn ended, `1` on abort/error/timeout.
-- **permissions** — auto-allow per request, because a headless ACP turn has nobody to click. Pass `--deny` to flip it.
-- **timeout** — 20 minutes per turn, `--timeout <seconds>` to change.
-
-## Options
-
-| Flag | Meaning |
-|---|---|
-| `--task <text>` | Task text; bare words are also joined. |
-| `--task-file <path>` | Read the task from a file (`-` = stdin). Use this for anything long. |
-| `--cwd <dir>` | Workspace the DSH session works in (required for `--list`, must match on `--session`). |
-| `--session <id>` | Resume a persisted DSH session and continue the thread. |
-| `--model <id>` | Switch model: `deepseek-flash` or `deepseek-v4-pro`. |
-| `--effort <level>` | `off` / `low` / `high` / `max`. **Defaults to `max`.** |
-| `--sandbox <mode>` | `read-only` / `workspace-write` / `danger-full-access`. |
-| `--json` | Line-delimited JSON events instead of plain text. |
-| `--list` | List resumable sessions for `--cwd`. |
-| `--deny` | Reject permission requests instead of allowing them. |
-| `--verbose` | Also surface reasoning deltas, and echo the effective knobs. |
-
-## Reasoning effort
-
-`dsh-acp`'s own Config accepts only `provider`, `model`, and `sessionListPageSize`,
-so there is **no way to set a default effort in the profile**. Effort is applied
-per turn with `session/set_config_option`, and this bridge defaults it to `max`
-for every run. Override per call with `--effort`, or globally with
-`DSH_BRIDGE_EFFORT=high`.
-
-Two behaviours worth knowing:
-
-- **Changing the model resets effort** to that model's own default (`high`). The
-  bridge therefore applies model first and effort second; if you reorder those
-  calls, `--effort max` silently loses.
-- Effort is recorded in the session's model selection, so `--session` resumes
-  inherit it and `--effort` re-applies on top.
-
-## Permissions
-
-DSH has two independent layers, and ACP only exposes one of them.
-
-| Layer | Values | How to set it over ACP |
+| | 形态 A · ACP | 形态 B · 插件 |
 |---|---|---|
-| Sandbox tier | `read-only` · `workspace-write` · `danger-full-access` | `--sandbox`, which sets `DSH_PERMISSION_MODE` on the child. **Not a protocol field.** |
-| Approval policy | `ask` · `never` | The `ask` path becomes ACP `session/request_permission`; the bridge answers it (`--deny` to reject). |
+| 会话在界面可见 | 否 | 是 |
+| 能中途插手 | 否 | 是 |
+| 依赖 Claude Code | 否 | 否（只要 MCP 客户端） |
+| 接入成本 | 一个脚本 | 装插件 + 注册 MCP |
+| 会话能否续 | 是（`--session`） | 是（`sessionId`） |
 
-`DSH_PERMISSION_MODE` also derives the approval policy: `danger-full-access`
-forces `never`, every other tier is `ask`.
+## 形态 B：Host 插件（推荐）
 
-**The bridge defaults to allowing every escalation.** That means the sandbox tier
-alone is advisory: DSH can be denied a write and then retry it with wider access,
-and the bridge will say yes. Demonstrated — with the default settings, a task told
-to write outside its workspace succeeded. So:
+插件跑在 GUI 进程里，`ctx.agents.create()` 造出来的是**真正的宿主会话**：会持久化、
+挂上 agent preset 的工具集、绑定到 Workspace，因此出现在侧边栏。你可以点进去看它调工具，
+也可以随时改思考等级和沙箱档位。
 
-- Want DSH to stay in its workspace? It already does; you do not need anything.
-- Want a **hard floor** that DSH cannot escape? Pin the tier *and* refuse
-  escalation: `--sandbox read-only --deny`. Verified: the write is denied, the
-  escalated retry is rejected, and no file is created.
-- Want DSH to stop asking? `--sandbox danger-full-access` (policy becomes `never`).
+### 安装
 
-Deny mode is what you want when Claude Code is reviewing untrusted or generated
-work and should not be able to touch anything outside the workspace.
+```bash
+# 从插件市场索引安装
+git+https://github.com/Aimang2002/dsh-bridge.git#84ed4d2794cd6f2d3e1f56c445a4a56a9ba646bf&path:/plugin
+```
 
-## Environment
+或者把上面这串贴进 **插件** › **添加插件**。也可以克隆仓库后指向 `plugin/` 目录。
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `DSH_APP` | `/Applications/DeepSeek Harness.app` | Desktop bundle to launch the CLI from. |
-| `DSH_BRIDGE_PROFILE` | `acp` | Which DSH profile to boot. |
-| `DSH_BRIDGE_PERMISSION` | allow | `deny` behaves like `--deny`. |
-| `DSH_BRIDGE_EFFORT` | `max` | Default reasoning effort. |
-| `DSH_BRIDGE_SANDBOX` | unset | Default sandbox tier. |
-| `DSH_BRIDGE_CMD` / `DSH_BRIDGE_ARGS` | — | Escape hatch: run a different `dsh` executable. |
+### 接入 MCP
 
-## Things worth knowing
+```bash
+claude mcp add dsh --scope user -- node /path/to/dsh-bridge/plugin/mcp/dsh-mcp.mjs
+```
 
-- **This is a separate process, separate session.** DSH started here cannot see the
-  DSH chat you have open in the GUI. Only `--cwd` and the task text carry over.
-- **One prompt per turn.** ACP settles only after DSH's root agent *and* every
-  descendant finish, so a single call can be long. Raise `--timeout` for big jobs.
-- **The model route must match the desktop profile.** The desktop points
-  `llm-deepseek` at a specific `baseURL`; `acp` does not inherit it. If you change
-  the desktop route, change `~/.dsh/profiles/acp/cordis.patch.yml` too, or DSH
-  authenticates your key against the wrong origin.
-- **`read`/`write`/`bash` are DSH's tools.** DSH decides how to work; the subagent
-  only relays. Do not let it re-do the task itself.
-- **No GUI features.** No plan cards, todos, or approval dialogs over ACP. That is
-  by design: `dsh-acp` is the automation-only surface.
+MCP 服务器不需要参数：它从 `~/.dsh/external-bridge/` 读端点文件和 token（插件首次激活时生成，权限 0600）。
 
-## The plugin form (preferred)
+### 用
 
-`dsh-run.mjs` above spawns a separate ACP process, so nothing it does is visible in
-the app. The plugin under `plugin/` runs inside the desktop host instead: sessions it
-creates are real host sessions, attached to a Workspace and visible in the sidebar.
+```
+用 dsh 让 DeepSeek 在 /path/to/project 里实现 X，做完了我来验。
+```
 
-See `plugin/docs/DETAIL.md` for behaviour, configuration, and limits.
+### 工具
 
-### Portability
+| 工具 | 作用 |
+|---|---|
+| `ask_dsh` | 建会话跑一个任务，返回最终文本和 `sessionId` |
+| `continue_dsh` | 往同一会话追加一轮，保留历史和工作目录 |
+| `dsh_status` | 读某个会话的进度、工具调用、审批记录 |
+| `list_dsh_sessions` | 列出桥接正在驱动的全部会话 |
+| `set_dsh_effort` | 改思考等级，下一步起生效 |
+| `set_dsh_permission` | 改沙箱档位 |
+| `set_dsh_approval_mode` | 改审批由谁应答 |
+| `stop_dsh` | 取消当前这一轮，保留会话 |
 
-The MCP server half is generic standard MCP: any MCP client can drive it, and a
-second DeepSeek Harness reaches it through its own `mcp-manager`. The Host half
-is DeepSeek-Harness-specific and must be installed on whichever DSH you want to
-drive. Both halves assume the same machine unless `DSH_BRIDGE_URL` and
-`DSH_BRIDGE_TOKEN` are set.
+## 形态 A：ACP 客户端
+
+`dsh-run.mjs` 是标准 ACP 客户端：它 spawn `dsh --profile acp`，跑一轮，打印答复。
+
+```bash
+# 跑一个任务
+node dsh-run.mjs --cwd /path/to/project --task "给 src/fetch.ts 加重试，然后跑测试"
+
+# 续同一个线程（品控往返靠这个）
+node dsh-run.mjs --cwd /path/to/project --session <id> \
+  --task "前两个测试过了，但 test_api 挂了，修掉"
+
+# 列出该工作目录下可续的会话
+node dsh-run.mjs --cwd /path/to/project --list
+```
+
+`~/.claude/agents/dsh-worker.md` 是一个 Claude Code 子智能体定义，把「派给 dsh-run、原样带回、带 sessionId」这套约定封装好了。
+
+## 工作原理
+
+形态 B 的一轮请求：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as 你
+    participant C as Claude Code
+    participant M as MCP 服务器
+    participant P as DSH 插件
+    participant G as DSH 界面
+
+    U->>C: 让 DeepSeek 做 X
+    C->>M: tools/call ask_dsh
+    M->>P: POST /x-external/ask<br/>Authorization: Bearer
+    P->>P: 解析 preset、挂载工具集
+    P->>P: 写入沙箱档位与思考等级
+    P-->>G: 会话出现在侧边栏
+    Note over P,G: 这一步起，你可以点进去看它干活
+    P->>P: 跑一轮，按 approvalMode 处理审批
+    P-->>M: 最终文本 + sessionId
+    M-->>C: 工具结果
+    C->>C: 自己读代码、跑测试做品控
+    C-->>U: 品控结论
+```
+
+## 思考等级
+
+四档：`off` / `low` / `high` / `max`，桥接默认 **`max`**。
+
+两种形态路径不同：
+
+- **形态 B**：`agentOptions.reasoningEffort` 在创建时生效，之后用 `set_dsh_effort` 改，
+  写进会话的持久化 model selection。
+- **形态 A**：`dsh-acp` 的 Config 只接受 `provider` / `model` / `sessionListPageSize`，
+  **没有 effort 字段**，只能每轮用 `session/set_config_option` 设。
+
+有个坑值得记：**形态 A 里换模型会把思考等级重置成 `high`**，所以必须先设模型、后设思考，
+顺序反了 `--effort max` 会静默失效。
+
+## 权限
+
+DSH 有两层互相独立的东西，形态 B 两层都能改。
+
+```mermaid
+flowchart TD
+    S["工具请求一次沙箱升级"] --> M{"approvalMode"}
+    M -->|"allow（默认）"| A["插件直接放行"]
+    M -->|"deny"| D["插件直接拒绝"]
+    M -->|"gui"| G["转交界面审批器"]
+    A --> RA["allowed-once<br/>记入 approvals"]
+    D --> RD["rejected"]
+    G --> RG["等你点<br/>会话必须开着"]
+```
+
+| 层 | 取值 | 形态 B | 形态 A |
+|---|---|---|---|
+| 沙箱档位 | `read-only` / `workspace-write` / `danger-full-access` | `set_dsh_permission`，会话级 | 只能启动时定，**不是协议字段** |
+| 审批策略 | `ask` / `never` | `set_dsh_approval_mode` | `--deny` 拒绝一切 |
+
+**默认是 `allow`，意味着驱动方会替 DSH 批权限。** 每次决定都记进 `approvals`，`dsh_status` 查得到。
+不想这样：
+
+- 想要**硬地板**（DSH 逃不出去）：`read-only` + `deny`。已验证：写入被拒、升级请求被驳回、文件不产生。
+- 想让它别问：`danger-full-access`，策略自动变成 `never`。
+
+⚠️ `gui` 模式**会挂住**，除非你在应用里打开那个会话——弹窗只存在于已打开的会话里。
+
+## 已验证 / 未验证
+
+实测通过：
+
+- 鉴权（无 token / 错 token → 401，正确 → 200）
+- 会话创建、工具集正常、Workspace 归属、侧边栏可见
+- 三种审批模式的行为与记账
+- 运行中改思考等级与沙箱档位，非法值被拒
+- 8 个 MCP 工具经**官方 `@modelcontextprotocol/client` 2.2.0** 全部通过
+- 从公网 GitHub 按索引里的 spec 真实安装，装完路由可用
+
+未验证：
+
+- Codex / Cursor 等其它 MCP 客户端（本机没装）
+- 跨机器部署（路径已留，但没实测过真实网络）
+- 应用内的插件详情页（**DSH 没有 Mermaid 渲染器**，只能看文本）
+
+## 已知限制
+
+- 插件调用的是预发布期的内部接缝（`agents.create`、`presets.mount`、`permissionPresets.set`、
+  `workspaceRegistry.attachSession`），所以 `engines.dsh` 限定 `<0.3.0`，DSH 小版本升级可能失效。
+- 只做 bearer token，**没有 TLS、没有来源检查、没有限流**，监听器应留在 loopback。
+- 一轮一个提示词，`ask_dsh` 是阻塞等这一轮结束，没有增量流。
+- 会话的 agent 常驻内存，直到插件卸载。
+
+## 发布到插件市场
+
+DSH **没有可以提交的中央市场**。插件市场是用户自己填的索引 URL 列表。
+详见 [market/README.md](market/README.md)，索引地址：
+
+```
+https://raw.githubusercontent.com/Aimang2002/dsh-bridge/main/market/index.json
+```
+
+## 目录结构
+
+```
+dsh-run.mjs                 形态 A：ACP 客户端
+plugin/
+  index.js                  Host 插件（认证入站、建会话、审批、权限）
+  mcp/dsh-mcp.mjs           MCP stdio 服务器（8 个工具）
+  cordis.patch.yml          插入插件行
+  locale/{en,zh}.json       界面标题与描述
+  docs/DETAIL.md            详情页（英文）
+  docs/DETAIL.zh.md         详情页（中文）
+market/
+  build-index.mjs           生成格式 1 索引
+  validate.mjs              用 DSH 官方解析器校验
+  index.json                线上索引
+```
+
+## 许可
+
+MIT
