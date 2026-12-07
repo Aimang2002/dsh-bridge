@@ -1,0 +1,15 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="dshBridgeDeck" x1="8" y1="14" x2="28" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4C6FFF"/>
+      <stop offset="1" stop-color="#7A5CFF"/>
+    </linearGradient>
+  </defs>
+  <!-- Two piers: the driving agent and the harness. -->
+  <rect x="4" y="15" width="5" height="12" rx="1.6" fill="#8A93A6"/>
+  <rect x="27" y="15" width="5" height="12" rx="1.6" fill="#8A93A6"/>
+  <!-- The deck is the bridge itself: traffic crossing between them. -->
+  <path d="M4 17C10 17 12 11 18 11C24 11 26 17 32 17V20C26 20 24 15 18 15C12 15 10 20 4 20V17Z" fill="url(#dshBridgeDeck)"/>
+  <!-- One message in flight, at the apex of the span. -->
+  <circle cx="18" cy="8" r="2.6" fill="#4C6FFF"/>
+</svg>

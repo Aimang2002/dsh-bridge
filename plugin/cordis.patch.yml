@@ -1,0 +1,7 @@
+- insert:
+    - id: external-bridge
+      name: '@local/dsh-external-bridge'
+      config:
+        effort: max
+        permission: workspace-write
+        approvalMode: allow

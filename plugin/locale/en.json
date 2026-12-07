@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "External agent bridge",
+    "description": "Let another agent drive a visible DeepSeek Harness conversation, with per-session approvals and reasoning effort.",
+    "detail": "docs/DETAIL.md"
+  }
+}

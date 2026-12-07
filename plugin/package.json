@@ -1,0 +1,39 @@
+{
+  "name": "@local/dsh-external-bridge",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Let another agent drive a visible DeepSeek Harness conversation, with per-session approvals and reasoning effort.",
+  "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh-bundle",
+    "mcp",
+    "multi-agent",
+    "automation"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./mcp/dsh-mcp.mjs": "./mcp/dsh-mcp.mjs"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "mcp",
+    "icon.svg",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

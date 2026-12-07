@@ -1,0 +1,130 @@
+# External agent bridge
+
+Let another agent — Claude Code, Codex, or any script — drive a DeepSeek Harness
+conversation that stays visible in this app.
+
+## What makes this different from the ACP and SDK profiles
+
+Those profiles are automation surfaces. They run in their own process, they have
+no GUI, and their README explicitly says to avoid them when a human needs to see
+plan cards, todos, or approval prompts. A session they create is invisible here.
+
+This plugin runs inside the desktop host instead, so every session it creates is a
+normal host session: it persists, it is attached to the Workspace for its
+directory, and it appears in the sidebar, where you can open it and watch the
+tools run.
+
+## Setup
+
+1. Enable **External agent bridge** in Plugins. The Host half activates through HMR.
+2. The plugin writes `~/.dsh/external-bridge/endpoint.json` (port and route prefix)
+   and mints `~/.dsh/external-bridge/token` (mode 0600) on first activation.
+3. Point your MCP client at the bundled server:
+
+```bash
+claude mcp add dsh -- node /path/to/plugin/mcp/dsh-mcp.mjs
+```
+
+The MCP server needs no arguments: it reads the endpoint and token from
+`~/.dsh/external-bridge/`. Set `DSH_BRIDGE_URL` and `DSH_BRIDGE_TOKEN` to
+override that when the app runs with a different harness home.
+
+## Tools
+
+| Tool | Effect |
+|---|---|
+| `ask_dsh` | Create a session, run one task, return the answer and its session id. |
+| `continue_dsh` | Send another turn to that session, keeping history and workspace. |
+| `dsh_status` | Read progress: answer so far, running or idle, tools, approvals. |
+| `list_dsh_sessions` | List every session this bridge is driving. |
+| `set_dsh_effort` | Change reasoning effort, effective from the next step. |
+| `set_dsh_permission` | Change the sandbox tier for that session. |
+| `set_dsh_approval_mode` | Choose who answers approval prompts. |
+| `stop_dsh` | Cancel the running turn, keeping the conversation. |
+
+## Approvals
+
+Three modes, per session, changeable while it runs:
+
+- **allow** (default) — the driving agent answers every prompt with `allowed-once`.
+  Each decision is recorded in the session's `approvals` list, so what was
+  auto-approved stays auditable from `dsh_status`.
+- **deny** — every prompt is rejected. Pair with `read-only` when the driver must
+  not be able to widen its own sandbox.
+- **gui** — the plugin delegates with `next()`, so the prompt reaches this app's
+  normal approval composer and the human answers it. **The session must be open in
+  this app for the prompt to be visible**; otherwise the request simply waits and
+  the turn stalls. Use `gui` only when you are watching the conversation.
+
+The answerer runs ahead of the composed GUI answerer. Without that ordering, a
+bridge session's approval is claimed by the GUI path — which then waits for a
+browser that a headless run never opens — and the turn hangs indefinitely.
+
+## Reasoning effort
+
+Applied at creation and changeable afterwards through `set_dsh_effort`, which
+writes the session's durable model selection. Unlike the ACP profile — where effort
+had to be re-applied after every model change because the option is re-derived —
+this path has no such trap: the selection is recorded per session.
+
+## Configuration
+
+| Field | Default | Meaning |
+|---|---|---|
+| `basePath` | `/x-external` | Route prefix on the app's own HTTP listener. |
+| `provider` | `deepseek-official` | Provider route for created sessions. |
+| `model` | `deepseek-flash` | Default model. |
+| `effort` | `max` | Default reasoning effort. |
+| `permission` | `workspace-write` | Default sandbox tier. |
+| `approvalMode` | `allow` | Default approval answering mode. |
+| `timeoutMs` | `600000` | How long one turn may take before the call returns `pending`. |
+| `allowedRoots` | `[]` | When non-empty, `cwd` must fall inside one of these directories. |
+| `token` | generated | Bearer token; omit to use the generated file. |
+
+## Portability
+
+The two halves move differently.
+
+**The MCP server (`mcp/dsh-mcp.mjs`) is generic.** It speaks standard MCP over
+stdio and contains no vendor-specific logic, so any MCP client can drive it:
+Claude Code, Codex, Cursor, or another DeepSeek Harness. It negotiates the
+protocol revision (`2024-11-05`, `2025-03-26`, `2025-06-18`), so a client that
+only speaks one revision still gets its own back. A second DSH needs no shim
+alternatives: its `mcp-manager` owns stdio and streamable-HTTP servers, so one
+entry with `transport: stdio`, `command: node` and the shim's path is enough.
+
+**The Host half is DeepSeek-Harness-specific and does not port.** It composes
+`agents`, `agentPresets`, `permissionPresets`, `workspaceRegistry` and
+`webServer` — that combination is what makes a session persist, get a tool set,
+carry a sandbox tier, and appear in a sidebar. Driving a non-DSH agent, or a DSH
+without this bundle installed, is out of scope by construction.
+
+To replicate on another DSH installation, copy `plugin/`, install it with
+**Plugins** › **Add plugin**, then point that machine's MCP client at the shim.
+
+**Same machine by default.** The shim reads `~/.dsh/external-bridge/` and calls
+`127.0.0.1`. `DSH_BRIDGE_URL` and `DSH_BRIDGE_TOKEN` override both, which is how
+a client in another container or on another host reaches the bridge — but the
+plugin only registers routes on the app's listener, which binds loopback unless
+`dsh-host-webserver` is given a different `host`. That path carries the bearer
+token in clear text, because this plugin adds no TLS; put it behind a tunnel or
+reverse proxy rather than exposing the listener directly.
+
+## Limitations
+
+- **Not every GUI action is exposed.** The bridge covers conversation turns and
+  the two policy knobs; it does not expose session forking, title editing,
+  archiving, or image prompts.
+- **`gui` approval mode needs the app open on that session.** The delegated prompt
+  has nowhere to appear otherwise, and the turn waits.
+- **Local only.** Routes are registered on the app's listener and protected by a
+  bearer token. This plugin does not add TLS, origin policy, or rate limiting of
+  its own — do not expose the listener beyond loopback.
+- **Turns, not streams.** `ask_dsh` returns once the turn closes. There is no
+  incremental token stream over MCP; poll `dsh_status` for progress.
+- **Live agents stay resident.** A session keeps its agent until the plugin
+  unloads or `dispose` is called, so long conversations stay fast but hold memory.
+- **One prompt at a time.** A session accepts a new task only after its previous
+  turn ended; queueing more work is the caller's job.
+- **A turn can outlive the HTTP call.** `timeoutMs` bounds the wait, not the work:
+  past it the call returns `pending: true` and the turn keeps running.

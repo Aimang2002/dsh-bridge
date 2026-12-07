@@ -1,0 +1,87 @@
+{
+  "format": 1,
+  "title": {
+    "en": "DeepSeek Harness bridge plugins",
+    "zh": "DeepSeek Harness 桥接插件"
+  },
+  "description": {
+    "en": "Bundles that let another agent drive DeepSeek Harness.",
+    "zh": "让别的智能体驱动 DeepSeek Harness 的组合包。"
+  },
+  "metadata": {
+    "categories": {
+      "integration": {
+        "title": {
+          "en": "Integrations",
+          "zh": "集成"
+        }
+      }
+    },
+    "labels": {
+      "automation": {
+        "title": {
+          "en": "Automation",
+          "zh": "自动化"
+        }
+      },
+      "multi-agent": {
+        "title": {
+          "en": "Multi-agent",
+          "zh": "多智能体"
+        }
+      }
+    },
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "@local/dsh-external-bridge",
+      "title": {
+        "en": "External agent bridge",
+        "zh": "外部智能体桥接"
+      },
+      "description": {
+        "en": "Let another agent drive a visible DeepSeek Harness conversation, with per-session approvals and reasoning effort.",
+        "zh": "让别的智能体驱动一段在界面上可见的 DeepSeek Harness 对话，并按会话调整授权与思考等级。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9IjAgMCAzNiAzNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZHNoQnJpZGdlRGVjayIgeDE9IjgiIHkxPSIxNCIgeDI9IjI4IiB5Mj0iMjIiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjNEM2RkZGIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzdBNUNGRiIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPCEtLSBUd28gcGllcnM6IHRoZSBkcml2aW5nIGFnZW50IGFuZCB0aGUgaGFybmVzcy4gLS0+CiAgPHJlY3QgeD0iNCIgeT0iMTUiIHdpZHRoPSI1IiBoZWlnaHQ9IjEyIiByeD0iMS42IiBmaWxsPSIjOEE5M0E2Ii8+CiAgPHJlY3QgeD0iMjciIHk9IjE1IiB3aWR0aD0iNSIgaGVpZ2h0PSIxMiIgcng9IjEuNiIgZmlsbD0iIzhBOTNBNiIvPgogIDwhLS0gVGhlIGRlY2sgaXMgdGhlIGJyaWRnZSBpdHNlbGY6IHRyYWZmaWMgY3Jvc3NpbmcgYmV0d2VlbiB0aGVtLiAtLT4KICA8cGF0aCBkPSJNNCAxN0MxMCAxNyAxMiAxMSAxOCAxMUMyNCAxMSAyNiAxNyAzMiAxN1YyMEMyNiAyMCAyNCAxNSAxOCAxNUMxMiAxNSAxMCAyMCA0IDIwVjE3WiIgZmlsbD0idXJsKCNkc2hCcmlkZ2VEZWNrKSIvPgogIDwhLS0gT25lIG1lc3NhZ2UgaW4gZmxpZ2h0LCBhdCB0aGUgYXBleCBvZiB0aGUgc3Bhbi4gLS0+CiAgPGNpcmNsZSBjeD0iMTgiIGN5PSI4IiByPSIyLjYiIGZpbGw9IiM0QzZGRkYiLz4KPC9zdmc+Cg==",
+      "author": "yingyouzhang-ops",
+      "homepage": "https://github.com/yingyouzhang-ops/dsh-bridge",
+      "repository": {
+        "url": "https://github.com/yingyouzhang-ops/dsh-bridge",
+        "directory": "plugin"
+      },
+      "metadata": {
+        "category": "integration",
+        "keywords": [
+          "deepseek-harness",
+          "dsh-plugin",
+          "dsh-bundle",
+          "mcp",
+          "multi-agent",
+          "automation"
+        ],
+        "labels": [
+          "automation",
+          "multi-agent"
+        ],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1796624585,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/yingyouzhang-ops/dsh-bridge",
+            "commit": "0000000000000000000000000000000000000000",
+            "path": "plugin"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        }
+      ]
+    }
+  ]
+}

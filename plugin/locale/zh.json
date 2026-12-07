@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "外部智能体桥接",
+    "description": "让别的智能体驱动一段在界面上可见的 DeepSeek Harness 对话，并按会话调整授权与思考等级。",
+    "detail": "docs/DETAIL.md"
+  }
+}
