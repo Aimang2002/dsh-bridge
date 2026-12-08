@@ -49,8 +49,7 @@ git+https://github.com/Aimang2002/dsh-bridge.git#84ed4d2794cd6f2d3e1f56c445a4a56
 
 或者把上面这串贴进 **插件** › **添加插件**。
 
-**本机开发用本地链接安装**，改完代码直接生效（HMR 重载 profile 配置；
-换了 JS 模块则需重启应用）：
+**本机开发用本地链接安装**，改完不必重启应用：
 
 ```bash
 # profile 里记录为 link:，指向本目录
@@ -60,6 +59,19 @@ git+https://github.com/Aimang2002/dsh-bridge.git#84ed4d2794cd6f2d3e1f56c445a4a56
 
 用 link 安装时 `~/.dsh/profiles/desktop/node_modules/@local/dsh-external-bridge`
 是指向本目录的符号链接，所以编辑 `plugin/index.js` 就是编辑实际运行的代码。
+
+### 改完怎么让它生效
+
+| 改动 | 生效方式 |
+|---|---|
+| `plugin/index.js`（JS 模块） | 插件页**禁用再启用**该 bundle —— 会重新加载模块，**不用重启应用** |
+| `cordis.patch.yml`（配置） | 同样禁用再启用；已实测 `timeoutMs` 重载后变为新值 |
+| `mcp/dsh-mcp.mjs` | 不涉及 DSH；MCP 客户端下次连上来会拉起新进程 |
+| `market/`、`README` | 只是文档与发布脚本，不影响运行 |
+
+已验证：禁用再启用后 `index.js` 的新代码立即生效，且配置被重新读取
+（`/x-external/health` 的 `defaults` 会报告 `timeoutMs` 和 `maxBodyBytes`，
+可以直接对照运行时值，不必靠时间推断）。
 换成 git spec 安装则会变成独立副本，本地改动不再生效。
 
 ### 接入 MCP

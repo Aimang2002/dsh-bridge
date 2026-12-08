@@ -61,6 +61,19 @@ claude mcp add dsh --scope user -- node /path/to/dsh-bridge/plugin/mcp/dsh-mcp.m
 The MCP server needs no arguments: it reads the endpoint file and token from
 `~/.dsh/external-bridge/`, which the plugin writes on first activation (mode 0600).
 
+### Which changes need what
+
+| Change | How it takes effect |
+|---|---|
+| `plugin/index.js` (JS module) | Disable and re-enable the bundle in Plugins — it reloads the module. **No app restart needed.** |
+| `cordis.patch.yml` (config) | Same toggle; verified that `timeoutMs` changed after a reload |
+| `mcp/dsh-mcp.mjs` | Nothing in DSH; the MCP client spawns a fresh process on its next connection |
+| `market/`, `README` | Documentation and release scripts only |
+
+Verified: after a disable/enable cycle the new `index.js` code runs immediately and the
+configuration is re-read. `/x-external/health` reports `timeoutMs` and `maxBodyBytes` in
+`defaults`, so the live values can be compared directly instead of inferred from timing.
+
 ### Use
 
 ```

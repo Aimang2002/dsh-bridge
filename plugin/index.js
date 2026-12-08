@@ -542,6 +542,10 @@ export function apply(ctx, config) {
             approvalMode: settings.approvalMode,
             model: settings.model,
             provider: settings.provider,
+            // Reported so a config change can be confirmed against the live process
+            // instead of being inferred from timing.
+            timeoutMs: settings.timeoutMs,
+            maxBodyBytes: settings.maxBodyBytes,
           },
           approvalTrace,
         })
