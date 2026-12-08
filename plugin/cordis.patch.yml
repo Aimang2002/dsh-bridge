@@ -5,3 +5,4 @@
         effort: max
         permission: workspace-write
         approvalMode: allow
+        timeoutMs: 3600000
