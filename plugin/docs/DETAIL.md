@@ -44,6 +44,29 @@ override that when the app runs with a different harness home.
 | `set_dsh_approval_mode` | Choose who answers approval prompts. |
 | `stop_dsh` | Cancel the running turn, keeping the conversation. |
 
+## Images
+
+`ask_dsh` and `continue_dsh` accept an `images` array. Those images are placed
+**directly into the turn's context**, so the model sees them from the start instead of
+deciding to call `read_image`. Two forms:
+
+- `{"path": "shot.png"}` — for a client on the same machine; relative paths resolve
+  against `cwd`
+- `{"data": "<base64>"}` — for a client that has bytes but no path
+
+The format is determined from the **magic bytes** (PNG / JPEG / WebP / GIF), never the
+file extension, so a renamed file is rejected here with a clear message rather than
+deep inside storage. Limits follow the attachment service defaults: 50 MiB per image,
+20 images and 200 MiB per message.
+
+The model route must declare image input. The bundled catalogue gives
+`deepseek-flash` `inputModalities: ['text', 'image']`; `deepseek-v4-pro` declares
+**no** modalities, so images may be refused there — stay on flash when you need to show
+pictures.
+
+In the other direction DSH still produces files: it reports a path and the client opens
+it locally. The bridge does not return image bytes.
+
 ## Approvals
 
 Three modes, per session, changeable while it runs:

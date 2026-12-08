@@ -107,6 +107,21 @@ node dsh-run.mjs --cwd /path/to/project --list
 
 `~/.claude/agents/dsh-worker.md` 是一个 Claude Code 子智能体定义，把「派给 dsh-run、原样带回、带 sessionId」这套约定封装好了。
 
+## 图片
+
+`ask_dsh` / `continue_dsh` 的 `images` 参数会把图片**直接放进这一轮上下文**，
+模型一开始就看得到，不需要它自己调 `read_image`：
+
+```json
+{ "task": "照这张图改", "cwd": "/path/to/project",
+  "images": [{ "path": "design.png" }] }
+```
+
+同机用 `path`，跨机用 `base64` 的 `data`。格式按字节魔数判定，不看扩展名。
+需要看图时留在 `deepseek-flash`（它声明了图片输入）；`deepseek-v4-pro` 没声明。
+
+反方向仍是文件：DSH 产出图片给你路径，你在本地打开，桥接不回传图片字节。
+
 ## 工作原理
 
 形态 B 的一轮请求：

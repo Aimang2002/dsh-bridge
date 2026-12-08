@@ -100,6 +100,23 @@ node dsh-run.mjs --cwd /path/to/project --list
 `~/.claude/agents/dsh-worker.md` is a Claude Code subagent definition that packages the
 convention: dispatch to `dsh-run`, relay the answer verbatim, carry the session id back.
 
+## Images
+
+The `images` argument on `ask_dsh` / `continue_dsh` puts pictures **directly into that
+turn's context**, so the model sees them immediately instead of calling `read_image`:
+
+```json
+{ "task": "Match this design", "cwd": "/path/to/project",
+  "images": [{ "path": "design.png" }] }
+```
+
+Use `path` on the same machine, base64 `data` across machines. The format is sniffed
+from magic bytes, not the extension. Stay on `deepseek-flash` (it declares image input);
+`deepseek-v4-pro` declares none.
+
+The other direction is still files: DSH reports a path, you open it locally, and the
+bridge returns no image bytes.
+
 ## How it works
 
 One request in Form B:

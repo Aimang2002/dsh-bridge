@@ -24,7 +24,10 @@ const DEFAULTS = {
   permission: 'workspace-write',
   approvalMode: 'allow',
   timeoutMs: 10 * 60 * 1000,
-  maxBodyBytes: 256 * 1024,
+  // Base64 inflates bytes by 4/3, and a pasted screenshot is routinely a few MiB,
+  // so a text-sized cap would reject the image form outright. The path form does
+  // not travel through the body and is unaffected by this limit.
+  maxBodyBytes: 32 * 1024 * 1024,
 }
 
 const EFFORTS = new Set(['off', 'low', 'high', 'max'])
@@ -125,14 +128,40 @@ function reply(res, status, payload) {
  * Build one identified, immutable user message.
  * Mirrors `createUserMessage` from the LLM seam without importing it, so this
  * bundle stays dependency-free and loads from the profile directory.
+ * @param text - the visible prompt text.
+ * @param imageRefs - durable image references to place after the text; the
+ *   model receives these as real image blocks, not as paths to open.
  */
-function userMessage(text) {
+function userMessage(text, imageRefs = []) {
+  const content = [{ type: 'text', text }]
+  for (const attachment of imageRefs) content.push({ type: 'image', attachment })
   return Object.freeze({
     id: randomUUID(),
     role: 'user',
-    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+    content: Object.freeze(content.map((block) => Object.freeze(block))),
     source: Object.freeze({ kind: 'user' }),
   })
+}
+
+/** Raster formats the attachment store admits; declared type is re-verified against the bytes. */
+const IMAGE_MEDIA = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+/**
+ * Identify an image's real media type from its magic bytes.
+ * The attachment service verifies the declared type against the decoded bytes and
+ * rejects a mismatch, so guessing from a filename would fail late and obscurely.
+ * @param bytes - complete encoded image.
+ * @returns the detected media type, or undefined for a non-image.
+ */
+function sniffImageMedia(bytes) {
+  if (bytes.length >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png'
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif'
+  if (bytes.length >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp'
+  return undefined
 }
 
 /** Flatten one assistant message's visible text, ignoring reasoning and tool blocks. */
@@ -148,7 +177,7 @@ function visibleText(message) {
 export const name = 'dsh-external-bridge'
 
 /** Services this plugin cannot work without. */
-export const inject = ['webServer', 'agents', 'permissionPresets']
+export const inject = ['webServer', 'agents', 'permissionPresets', 'attachments']
 
 /**
  * Register authenticated inbound routes that create GUI-visible sessions.
@@ -301,7 +330,7 @@ export function apply(ctx, config) {
       throw error
     }
 
-    await queueTask(entry, options.task)
+    await queueTask(entry, options.task, options.images ?? [])
     return entry
   }
 
@@ -328,14 +357,16 @@ export function apply(ctx, config) {
    * Queue one prompt and wait for its turn to close.
    * @param entry - bridge entry with a live agent.
    * @param task - user text.
+   * @param imageRefs - durable image references placed into the same message.
    */
-  async function queueTask(entry, task) {
+  async function queueTask(entry, task, imageRefs = []) {
     entry.text = ''
     entry.tools = []
+    if (imageRefs.length > 0) entry.imagesSeen = (entry.imagesSeen ?? 0) + imageRefs.length
     const settled = new Promise((resolve) => {
       entry.turnWaiter = resolve
     })
-    entry.agent.followup(userMessage(task))
+    entry.agent.followup(userMessage(task, imageRefs))
     const reason = await Promise.race([
       settled,
       new Promise((resolve) => setTimeout(() => resolve('timeout'), settings.timeoutMs).unref?.()),
@@ -345,6 +376,92 @@ export function apply(ctx, config) {
       return { pending: true }
     }
     return { pending: false }
+  }
+
+  /**
+   * Turn request image descriptors into durable references the model can see.
+   *
+   * Two input forms are accepted, because a caller on the same machine usually has
+   * a file path while a caller elsewhere only has bytes:
+   *   { path: "/abs/or/relative/to/cwd.png" }
+   *   { data: "<canonical base64>", mediaType?: "image/png" }
+   * The media type is sniffed from the bytes, never trusted from the extension, so a
+   * mislabelled file fails here with a clear message instead of inside the store.
+   * @param raw - the request's `images` array.
+   * @param cwd - session directory used to resolve relative paths.
+   * @returns durable image references in request order.
+   */
+  async function admitImages(raw, cwd) {
+    if (raw === undefined || raw === null) return []
+    if (!Array.isArray(raw)) {
+      throw Object.assign(new Error('images must be an array'), { status: 400 })
+    }
+    if (raw.length === 0) return []
+
+    const limits = ctx.attachments.imageLimits
+    const batch = []
+    for (const [index, item] of raw.entries()) {
+      if (typeof item !== 'object' || item === null) {
+        throw Object.assign(new Error(`images[${index}] must be an object`), { status: 400 })
+      }
+      let bytes
+      let name
+      if (typeof item.path === 'string' && item.path.length > 0) {
+        const resolved = path.resolve(cwd, item.path)
+        let stat
+        try {
+          stat = fs.statSync(resolved)
+        } catch {
+          throw Object.assign(new Error(`images[${index}]: cannot read ${resolved}`), { status: 400 })
+        }
+        if (!stat.isFile()) {
+          throw Object.assign(new Error(`images[${index}]: ${resolved} is not a file`), { status: 400 })
+        }
+        bytes = fs.readFileSync(resolved)
+        name = path.basename(resolved)
+      } else if (typeof item.data === 'string' && item.data.length > 0) {
+        bytes = Buffer.from(item.data, 'base64')
+        name = typeof item.name === 'string' ? item.name : undefined
+      } else {
+        throw Object.assign(
+          new Error(`images[${index}] needs either "path" or base64 "data"`), { status: 400 },
+        )
+      }
+
+      if (bytes.length > limits.maxImageBytes) {
+        throw Object.assign(
+          new Error(`images[${index}]: ${bytes.length} bytes exceeds maxImageBytes ${limits.maxImageBytes}`),
+          { status: 400 },
+        )
+      }
+      const mediaType = sniffImageMedia(bytes)
+      if (mediaType === undefined) {
+        throw Object.assign(
+          new Error(`images[${index}] is not a PNG, JPEG, WebP, or GIF`), { status: 400 },
+        )
+      }
+      if (!limits.mediaTypes.includes(mediaType)) {
+        throw Object.assign(
+          new Error(`images[${index}]: ${mediaType} is disabled by this deployment`), { status: 400 },
+        )
+      }
+      batch.push({ data: new Uint8Array(bytes), mediaType, ...(name === undefined ? {} : { name }) })
+    }
+
+    if (batch.length > limits.maxImagesPerMessage) {
+      throw Object.assign(
+        new Error(`at most ${limits.maxImagesPerMessage} images per message`), { status: 400 },
+      )
+    }
+    const total = batch.reduce((sum, image) => sum + image.data.byteLength, 0)
+    if (total > limits.maxMessageImageBytes) {
+      throw Object.assign(
+        new Error(`${total} image bytes exceeds maxMessageImageBytes ${limits.maxMessageImageBytes}`),
+        { status: 400 },
+      )
+    }
+
+    return ctx.attachments.saveImages(batch)
   }
 
   function summarize(entry) {
@@ -361,6 +478,7 @@ export function apply(ctx, config) {
       model: entry.model,
       approvalMode: entry.approvalMode,
       workspace: entry.workspace ?? null,
+      imagesSeen: entry.imagesSeen ?? 0,
     }
   }
 
@@ -449,9 +567,12 @@ export function apply(ctx, config) {
       if (route === '/ask') {
         const task = typeof body.task === 'string' ? body.task : ''
         if (task.trim().length === 0) return reply(res, 400, { error: 'task is required' })
+        const cwd = resolveCwd(body.cwd)
+        const images = await admitImages(body.images, cwd)
         const entry = await startRun({
           task,
-          cwd: resolveCwd(body.cwd),
+          images,
+          cwd,
           effort: resolveEffort(body.effort),
           model: typeof body.model === 'string' ? body.model : settings.model,
           permission: typeof body.permission === 'string' ? body.permission : settings.permission,
@@ -464,7 +585,8 @@ export function apply(ctx, config) {
         const entry = requireEntry(body)
         const task = typeof body.task === 'string' ? body.task : ''
         if (task.trim().length === 0) return reply(res, 400, { error: 'task is required' })
-        await queueTask(entry, task)
+        const imageRefs = await admitImages(body.images, entry.cwd)
+        await queueTask(entry, task, imageRefs)
         return reply(res, 200, summarize(entry))
       }
 

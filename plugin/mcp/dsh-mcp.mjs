@@ -123,6 +123,21 @@ const TOOLS = [
           description:
             'Who answers approval prompts: allow = this client, deny = reject all, gui = the human in the DSH app.',
         },
+        images: {
+          type: 'array',
+          description:
+            'Images to place directly into the prompt, so DeepSeek sees them without calling a tool. ' +
+            'Give either a "path" (same machine as the bridge) or base64 "data" (any machine). ' +
+            'PNG, JPEG, WebP, or GIF; the type is sniffed from the bytes, not the filename.',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Image file path; relative paths resolve against cwd.' },
+              data: { type: 'string', description: 'Canonical base64 of the image bytes.' },
+              name: { type: 'string', description: 'Optional display name for base64 data.' },
+            },
+          },
+        },
       },
       required: ['task'],
     },
@@ -135,6 +150,19 @@ const TOOLS = [
       properties: {
         sessionId: { type: 'string', description: 'Session id returned by ask_dsh.' },
         task: { type: 'string', description: 'The follow-up instruction.' },
+        images: {
+          type: 'array',
+          description:
+            'Images to place directly into this turn, same shape as ask_dsh: a "path" or base64 "data" each.',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              data: { type: 'string' },
+              name: { type: 'string' },
+            },
+          },
+        },
       },
       required: ['sessionId', 'task'],
     },
