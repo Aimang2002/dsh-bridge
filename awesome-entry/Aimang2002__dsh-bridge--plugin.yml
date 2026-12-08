@@ -2,5 +2,5 @@ url: https://github.com/Aimang2002/dsh-bridge/tree/main/plugin
 name: Aimang2002/dsh-bridge#plugin
 category: session
 description:
-  en: 'Lets an MCP client drive a DeepSeek Harness session that stays visible in the app, with per-session approval handling and reasoning effort.'
-  zh: '让 MCP 客户端驱动一段在应用内可见的 DeepSeek Harness 会话，并按会话调整审批方式与思考等级。'
+  en: 'Lets an MCP client drive a DeepSeek Harness session that stays visible in the app, with per-session approvals, reasoning effort, and images placed straight into the prompt context.'
+  zh: '让 MCP 客户端驱动一段在应用内可见的 DeepSeek Harness 会话，可按会话调整审批方式与思考等级，并把图片直接放进上下文。'
