@@ -70,11 +70,11 @@
       "versions": [
         {
           "version": "0.1.0",
-          "publishTimestamp": 1796713047,
+          "publishTimestamp": 1796804447,
           "source": {
             "type": "git",
             "url": "https://github.com/Aimang2002/dsh-bridge",
-            "commit": "255e057755555541956343ab4c9603af097c8a42",
+            "commit": "ef46f1d1c40a3b1ee35a8bbbafddfe3f13cbc594",
             "path": "plugin"
           },
           "engines": {
