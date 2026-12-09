@@ -92,6 +92,7 @@ Use dsh to have DeepSeek implement X in /path/to/project; I'll verify when it's 
 | `set_dsh_permission` | Change the sandbox tier |
 | `set_dsh_approval_mode` | Choose who answers approval prompts |
 | `stop_dsh` | Cancel the running turn, keeping the conversation |
+| `answer_dsh` | Answer a question DSH is blocked on and let the same turn continue |
 
 ## Form A: the ACP client
 
@@ -112,6 +113,21 @@ node dsh-run.mjs --cwd /path/to/project --list
 
 `~/.claude/agents/dsh-worker.md` is a Claude Code subagent definition that packages the
 convention: dispatch to `dsh-run`, relay the answer verbatim, carry the session id back.
+
+## Questions do not block
+
+DSH asks questions of its own. By default they land in the app's composer, and **unless
+you open that conversation the turn just waits**.
+
+The plugin intercepts them and hands them to the driving agent:
+
+1. `ask_dsh` / `continue_dsh` **return immediately** with `pending: true` and `question`
+2. the driving agent — or its human — decides and calls `answer_dsh`
+3. the answer is released, the same turn continues, and the next stop comes back
+   (an answer or another question)
+
+So the controller can decide itself, or ask its own human — **without you watching that
+conversation**.
 
 ## Images
 

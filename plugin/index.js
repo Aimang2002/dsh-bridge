@@ -240,6 +240,59 @@ export function apply(ctx, config) {
     return outcome
   }, true)
 
+  // Relay DSH's own questions to the driving agent instead of the app's composer.
+  //
+  // This is the same scope-filtered waterfall shape as approvals, and it is the
+  // reason a bridge session could hang: the question lands in the GUI, which waits
+  // for a human who never opened that conversation. Here the question is parked on
+  // the bridge entry, the waiting turn call returns immediately with it, and the
+  // driving agent answers through /answer — or asks its own human first.
+  ctx.on('user-questions/request', async (request, next) => {
+    const sessionId = request.agent?.id
+    const entry = typeof sessionId === 'string' ? entries.get(sessionId) : undefined
+    if (entry === undefined) return next()
+
+    // One question tool call at a time per session; a second one while parked would
+    // overwrite the first and strand whoever answers the survivor.
+    if (entry.pendingQuestion !== null) return next()
+
+    const signal = request.signal
+    const answer = await new Promise((resolve, reject) => {
+      // Clear only the parked question. `questionWaiter` belongs to whoever is
+      // currently waiting on the turn, and /answer installs a fresh one right after
+      // settling this question — clearing it here would strand that new waiter.
+      const settle = (value) => {
+        const parked = entry.pendingQuestion
+        if (parked !== null && parked.questions === request.questions) entry.pendingQuestion = null
+        resolve(value)
+      }
+      entry.pendingQuestion = {
+        callId: request.wait?.callId ?? null,
+        questions: request.questions,
+        answer: settle,
+        reject: (error) => {
+          const parked = entry.pendingQuestion
+          if (parked !== null && parked.questions === request.questions) entry.pendingQuestion = null
+          reject(error)
+        },
+      }
+      entry.questionTrace = entry.questionTrace ?? []
+      entry.questionTrace.push({ questions: request.questions, at: Date.now() })
+      if (entry.questionTrace.length > 20) entry.questionTrace.shift()
+      // Release the HTTP call so the controller learns about the question now.
+      const waiter = entry.questionWaiter
+      if (waiter !== null) waiter()
+      if (signal !== undefined) {
+        signal.addEventListener('abort', () => {
+          if (entry.pendingQuestion !== null
+            && entry.pendingQuestion.questions === request.questions) entry.pendingQuestion = null
+          reject(Object.assign(new Error('question aborted'), { code: 'ASK_ABORTED' }))
+        }, { once: true })
+      }
+    })
+    return answer
+  }, true)
+
   // ------------------------------------------------------------- event intake
 
   ctx.on('session/event', (session, event) => {
@@ -290,6 +343,11 @@ export function apply(ctx, config) {
       approvals: [],
       turns: 0,
       turnWaiter: null,
+      // A parked DSH question awaiting /answer, plus the waiter that released the
+      // HTTP call when it appeared.
+      pendingQuestion: null,
+      questionWaiter: null,
+      questionTrace: [],
       approvalMode: options.approvalMode,
       permission: options.permission,
       effort: options.effort,
@@ -330,8 +388,8 @@ export function apply(ctx, config) {
       throw error
     }
 
-    await queueTask(entry, options.task, options.images ?? [])
-    return entry
+    const outcome = await queueTask(entry, options.task, options.images ?? [])
+    return { entry, ...outcome }
   }
 
   /**
@@ -359,23 +417,65 @@ export function apply(ctx, config) {
    * @param task - user text.
    * @param imageRefs - durable image references placed into the same message.
    */
+  /**
+   * Wait for the current turn to reach a decision point, then report it.
+   *
+   * Three endings, each reported distinctly so the control plane is never the thing
+   * blocking:
+   *   turn closed  → the answer is final
+   *   question     → parked, and the agent stays inside its tool call until /answer
+   *   timeout      → still running; the caller may poll
+   * @param entry - bridge entry with an in-flight turn.
+   * @returns the turn outcome and any question the controller must answer.
+   */
+  function waitForTurn(entry) {
+    return new Promise((resolve) => {
+      const release = () => {
+        clearTimeout(timer)
+        entry.turnWaiter = null
+        entry.questionWaiter = null
+      }
+      const timer = setTimeout(() => {
+        release()
+        resolve({ pending: true, question: null })
+      }, settings.timeoutMs)
+      timer.unref?.()
+
+      entry.turnWaiter = () => {
+        release()
+        resolve({ pending: false, question: null })
+      }
+      entry.questionWaiter = () => {
+        const question = snapshotQuestion(entry)
+        release()
+        resolve({ pending: true, question })
+      }
+    })
+  }
+
+  /** Detached copy of the parked question, safe to serialize into a response. */
+  function snapshotQuestion(entry) {
+    const pending = entry.pendingQuestion
+    if (pending === null) return null
+    return {
+      callId: pending.callId,
+      questions: pending.questions,
+    }
+  }
+
+  /**
+   * Queue one prompt and wait for its turn to close.
+   * @param entry - bridge entry with a live agent.
+   * @param task - user text.
+   * @param imageRefs - durable image references placed into the same message.
+   */
   async function queueTask(entry, task, imageRefs = []) {
     entry.text = ''
     entry.tools = []
     if (imageRefs.length > 0) entry.imagesSeen = (entry.imagesSeen ?? 0) + imageRefs.length
-    const settled = new Promise((resolve) => {
-      entry.turnWaiter = resolve
-    })
+    const outcome = waitForTurn(entry)
     entry.agent.followup(userMessage(task, imageRefs))
-    const reason = await Promise.race([
-      settled,
-      new Promise((resolve) => setTimeout(() => resolve('timeout'), settings.timeoutMs).unref?.()),
-    ])
-    if (reason === 'timeout') {
-      entry.turnWaiter = null
-      return { pending: true }
-    }
-    return { pending: false }
+    return outcome
   }
 
   /**
@@ -464,12 +564,13 @@ export function apply(ctx, config) {
     return ctx.attachments.saveImages(batch)
   }
 
-  function summarize(entry) {
+  function summarize(entry, question = undefined) {
     return {
       sessionId: entry.sessionId,
       cwd: entry.cwd,
       text: entry.text,
-      pending: entry.turnWaiter !== null,
+      // Still running: either parked on a question or simply working.
+      pending: entry.pendingQuestion !== null || entry.turnWaiter !== null,
       turns: entry.turns,
       tools: entry.tools,
       approvals: entry.approvals,
@@ -479,7 +580,64 @@ export function apply(ctx, config) {
       approvalMode: entry.approvalMode,
       workspace: entry.workspace ?? null,
       imagesSeen: entry.imagesSeen ?? 0,
+      // Present only when the agent is blocked on a DSH question: the controller
+      // answers it with /answer, or escalates to its own human.
+      question: question ?? snapshotQuestion(entry),
     }
+  }
+
+  /**
+   * Validate a controller's answer against the parked questions.
+   *
+   * The service requires exactly one answer per question id, so a partial or
+   * mistyped reply is rejected here with the id that is wrong instead of failing
+   * inside the waterfall as a generic error.
+   * @param raw - request `answers`, keyed either by question id or as an array.
+   * @param questions - the parked question items.
+   * @returns the accepted answer payload.
+   */
+  function normalizeAnswer(raw, questions) {
+    const wanted = new Set(questions.map((q) => q.id))
+    const items = []
+
+    const push = (id, value) => {
+      if (!wanted.has(id)) {
+        throw Object.assign(new Error(`answers names unknown question "${id}"`), { status: 400 })
+      }
+      let selected = []
+      let custom
+      if (typeof value === 'string') selected = [value]
+      else if (Array.isArray(value)) selected = value.map(String)
+      else if (typeof value === 'object' && value !== null) {
+        if (Array.isArray(value.selected)) selected = value.selected.map(String)
+        if (typeof value.custom === 'string') custom = value.custom
+      } else if (value !== undefined && value !== null) {
+        throw Object.assign(new Error(`answers["${id}"] must be a string, string[], or {selected,custom}`), { status: 400 })
+      }
+      items.push({ id, selected, ...(custom === undefined ? {} : { custom }) })
+    }
+
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (typeof item !== 'object' || item === null || typeof item.id !== 'string') {
+          throw Object.assign(new Error('each answer needs an "id"'), { status: 400 })
+        }
+        push(item.id, item)
+      }
+    } else if (typeof raw === 'object' && raw !== null) {
+      for (const [id, value] of Object.entries(raw)) push(id, value)
+    } else {
+      throw Object.assign(new Error('answers is required'), { status: 400 })
+    }
+
+    for (const question of questions) {
+      if (!items.some((item) => item.id === question.id)) {
+        throw Object.assign(
+          new Error(`missing an answer for question "${question.id}"`), { status: 400 },
+        )
+      }
+    }
+    return { answers: items }
   }
 
   function requireEntry(body) {
@@ -573,7 +731,7 @@ export function apply(ctx, config) {
         if (task.trim().length === 0) return reply(res, 400, { error: 'task is required' })
         const cwd = resolveCwd(body.cwd)
         const images = await admitImages(body.images, cwd)
-        const entry = await startRun({
+        const { entry, question } = await startRun({
           task,
           images,
           cwd,
@@ -582,7 +740,7 @@ export function apply(ctx, config) {
           permission: typeof body.permission === 'string' ? body.permission : settings.permission,
           approvalMode: resolveApprovalMode(body.approvalMode),
         })
-        return reply(res, 200, summarize(entry))
+        return reply(res, 200, summarize(entry, question))
       }
 
       if (route === '/followup') {
@@ -590,8 +748,22 @@ export function apply(ctx, config) {
         const task = typeof body.task === 'string' ? body.task : ''
         if (task.trim().length === 0) return reply(res, 400, { error: 'task is required' })
         const imageRefs = await admitImages(body.images, entry.cwd)
-        await queueTask(entry, task, imageRefs)
-        return reply(res, 200, summarize(entry))
+        const { question } = await queueTask(entry, task, imageRefs)
+        return reply(res, 200, summarize(entry, question))
+      }
+
+      if (route === '/answer') {
+        const entry = requireEntry(body)
+        const pending = entry.pendingQuestion
+        if (pending === null) {
+          return reply(res, 409, { error: 'this session has no question waiting for an answer' })
+        }
+        const answer = normalizeAnswer(body.answers, pending.questions)
+        pending.answer(answer)
+        // Answering resumes the same turn, so report its next decision point rather
+        // than making the controller guess when to poll.
+        const { question } = await waitForTurn(entry)
+        return reply(res, 200, summarize(entry, question))
       }
 
       if (route === '/effort') {

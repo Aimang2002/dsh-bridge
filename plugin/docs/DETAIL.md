@@ -43,6 +43,7 @@ override that when the app runs with a different harness home.
 | `set_dsh_permission` | Change the sandbox tier for that session. |
 | `set_dsh_approval_mode` | Choose who answers approval prompts. |
 | `stop_dsh` | Cancel the running turn, keeping the conversation. |
+| `answer_dsh` | Answer a question DSH is blocked on and let the same turn continue. |
 
 ## Images
 
@@ -84,6 +85,42 @@ Three modes, per session, changeable while it runs:
 The answerer runs ahead of the composed GUI answerer. Without that ordering, a
 bridge session's approval is claimed by the GUI path — which then waits for a
 browser that a headless run never opens — and the turn hangs indefinitely.
+
+## Questions (`ask_user_question`)
+
+DSH asks questions of its own. They arrive as `user-questions/request`, the same
+waterfall shape as approvals, but by default they land in the app's composer — and if
+you never open that conversation, the turn simply waits.
+
+The plugin intercepts them and hands them back to the driving agent:
+
+1. `ask_dsh` / `continue_dsh` **return immediately** with `pending: true` and
+   `question: { callId, questions: [...] }` instead of blocking
+2. the driving agent — or its human — decides, then calls `answer_dsh`
+3. the answer is released, the same turn continues, and `answer_dsh` returns the next
+   stop: the final answer, or another question
+
+```json
+// ask_dsh result
+{ "sessionId": "...", "pending": true,
+  "question": { "questions": [
+    { "id": "color_preference",
+      "question": "Which colour do you prefer, red or blue?",
+      "options": [ { "label": "Red" }, { "label": "Blue" } ] } ] } }
+
+// answer_dsh call
+{ "sessionId": "...", "answers": { "color_preference": "Blue" } }
+```
+
+Answer shapes: a string selects one option label, an array selects several, and
+`{"selected": [...], "custom": "..."}` adds free text.
+
+**Every question id needs an answer.** A missing id is a 400 naming which one; an
+unknown id is also named. Calling `answer_dsh` with nothing parked returns 409.
+
+The `gui` approval mode still exists: it deliberately hands the decision to a human, the
+opposite of not blocking, so use it only while you are watching that conversation.
+
 
 ## Reasoning effort
 

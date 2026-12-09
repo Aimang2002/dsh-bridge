@@ -100,6 +100,7 @@ MCP 服务器不需要参数：它从 `~/.dsh/external-bridge/` 读端点文件�
 | `set_dsh_permission` | 改沙箱档位 |
 | `set_dsh_approval_mode` | 改审批由谁应答 |
 | `stop_dsh` | 取消当前这一轮，保留会话 |
+| `answer_dsh` | 回答 DSH 正在等的问题，让同一轮继续 |
 
 ## 形态 A：ACP 客户端
 
@@ -118,6 +119,19 @@ node dsh-run.mjs --cwd /path/to/project --list
 ```
 
 `~/.claude/agents/dsh-worker.md` 是一个 Claude Code 子智能体定义，把「派给 dsh-run、原样带回、带 sessionId」这套约定封装好了。
+
+## 提问不阻塞
+
+DSH 自己也会问问题（`ask_user_question`）。默认它会落在应用的问答界面，
+**你不打开那个会话，这一轮就一直等**。
+
+现在插件把它截下来交回驱动方：
+
+1. `ask_dsh` / `continue_dsh` **立刻返回**，带 `pending: true` 和 `question`
+2. 驱动方或它的主人决定后调 `answer_dsh`
+3. 答案交回去，同一轮继续，返回下一站（最终答复或下一个问题）
+
+所以主会话能拿到问题自己判断；判断不了就让主会话来问你——**不需要你去看那个会话**。
 
 ## 图片
 

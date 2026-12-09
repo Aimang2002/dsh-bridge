@@ -230,6 +230,27 @@ const TOOLS = [
       required: ['sessionId'],
     },
   },
+  {
+    name: 'answer_dsh',
+    description:
+      'Answer a question DeepSeek Harness asked and is now blocked on. Use this whenever ask_dsh or continue_dsh ' +
+      'returns a non-null "question": the turn is parked until you answer it. You may decide yourself, or ask ' +
+      'your own human first and relay their choice. Every question id in that payload needs an entry.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Session id that returned the question.' },
+        answers: {
+          type: 'object',
+          description:
+            'Answers keyed by question id. A string means one selected option label; an array means several; ' +
+            '{"selected": [...], "custom": "..."} also carries free text.',
+          additionalProperties: true,
+        },
+      },
+      required: ['sessionId', 'answers'],
+    },
+  },
 ]
 
 async function executeTool(name, args) {
@@ -250,6 +271,8 @@ async function executeTool(name, args) {
       return call('/approval-mode', args)
     case 'stop_dsh':
       return call('/stop', args)
+    case 'answer_dsh':
+      return call('/answer', args)
     default:
       throw new Error(`unknown tool ${name}`)
   }

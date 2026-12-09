@@ -39,6 +39,7 @@ MCP 服务器不需要参数：它从 `~/.dsh/external-bridge/` 读端点和 tok
 | `set_dsh_permission` | 改该会话的沙箱档位 |
 | `set_dsh_approval_mode` | 选择审批由谁应答 |
 | `stop_dsh` | 取消当前这一轮，保留会话 |
+| `answer_dsh` | 回答 DSH 正在等的问题，让同一轮继续 |
 
 ## 图片
 
@@ -71,6 +72,40 @@ MCP 服务器不需要参数：它从 `~/.dsh/external-bridge/` 读端点和 tok
 
 本插件的应答者排在组合好的 GUI 应答者之前。没有这个顺序，桥接会话的审批会被 GUI
 那条路接走——而它会等一个无头运行永远不会打开的浏览器——整轮就无限挂起。
+
+## 提问（ask_user_question）
+
+DSH 自己也会提问。这类请求走 `user-questions/request`，和审批是同一形状的 waterfall，
+但默认落到应用的问答界面——**你不打开那个会话，它就一直在等**。
+
+插件把这个问题截下来，**交回驱动方**：
+
+1. `ask_dsh` / `continue_dsh` 不再干等，而是**立刻返回**，带上 `pending: true` 和
+   `question: { callId, questions: [...] }`
+2. 驱动方（或它的主人）决定后调用 `answer_dsh`
+3. 答案交回去，同一轮继续跑，`answer_dsh` 返回下一站：最终答复，或下一个问题
+
+```json
+// ask_dsh 的返回
+{ "sessionId": "...", "pending": true,
+  "question": { "questions": [
+    { "id": "color_preference",
+      "question": "Which colour do you prefer, red or blue?",
+      "options": [ { "label": "Red" }, { "label": "Blue" } ] } ] } }
+
+// answer_dsh 的调用
+{ "sessionId": "...", "answers": { "color_preference": "Blue" } }
+```
+
+答案的形式：字符串表示选一个选项标签，数组表示多选，
+`{"selected": [...], "custom": "..."}` 可附带自由文本。
+
+**每个问题 id 都必须有答案**，漏一个会以 400 明确指出缺哪个 id；写错的 id 也会被指出来。
+没有待答问题时调用 `answer_dsh` 返回 409。
+
+`gui` 审批模式仍然保留：那是刻意交给人来点的，和这里的“不阻塞”目标相反，
+只在你就盯着那个会话时使用。
+
 
 ## 思考等级
 
