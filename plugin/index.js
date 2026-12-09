@@ -24,6 +24,9 @@ const DEFAULTS = {
   permission: 'workspace-write',
   approvalMode: 'allow',
   timeoutMs: 10 * 60 * 1000,
+  // Spacing of keepalive bytes on a waiting response. Comfortably below the
+  // idle-stream deadline clients typically enforce.
+  heartbeatMs: 15_000,
   // Base64 inflates bytes by 4/3, and a pasted screenshot is routinely a few MiB,
   // so a text-sized cap would reject the image form outright. The path form does
   // not travel through the body and is unaffected by this limit.
@@ -166,12 +169,56 @@ function readJson(req, limit) {
 
 function reply(res, status, payload) {
   const body = JSON.stringify(payload)
+  if (res.headersSent) {
+    // A heartbeat already sent whitespace, so the length is unknown here; the
+    // response is chunked and JSON.parse tolerates the leading whitespace.
+    res.end(body)
+    return
+  }
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
     'cache-control': 'no-store',
   })
   res.end(body)
+}
+
+/**
+ * Keep a long-running response from looking idle to the client.
+ *
+ * A waiting route produces no bytes until the turn settles, and clients enforce an
+ * idle-stream deadline (Claude Code's own default is three minutes). When that fires
+ * the caller reports a connection failure while the turn keeps running — the exact
+ * symptom this bridge had. A leading run of spaces is legal JSON whitespace, so the
+ * final payload still parses unchanged.
+ * @param res - response to keep warm.
+ * @param intervalMs - spacing between keepalive bytes.
+ * @returns a disposer that stops the heartbeat.
+ */
+function keepAlive(res, intervalMs) {
+  let sent = 0
+  const timer = setInterval(() => {
+    if (res.writableEnded || res.destroyed) return
+    if (!res.headersSent) {
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-cache, no-store',
+        'x-accel-buffering': 'no',
+        connection: 'keep-alive',
+      })
+      // Without this the head sits in the socket buffer until the body arrives, which
+      // is the same silence the heartbeat exists to prevent.
+      res.flushHeaders?.()
+    }
+    res.write(' ')
+    res.flush?.()
+    sent += 1
+  }, intervalMs)
+  timer.unref?.()
+  return {
+    sent: () => sent,
+    stop: () => clearInterval(timer),
+  }
 }
 
 /**
@@ -246,6 +293,9 @@ export function apply(ctx, config) {
     permission: raw.permission ?? DEFAULTS.permission,
     approvalMode: APPROVAL_MODES.has(raw.approvalMode) ? raw.approvalMode : DEFAULTS.approvalMode,
     timeoutMs: Number.isFinite(raw.timeoutMs) ? raw.timeoutMs : DEFAULTS.timeoutMs,
+    heartbeatMs: Number.isFinite(raw.heartbeatMs) && raw.heartbeatMs >= 1000
+      ? raw.heartbeatMs
+      : DEFAULTS.heartbeatMs,
     maxBodyBytes: Number.isFinite(raw.maxBodyBytes) ? raw.maxBodyBytes : DEFAULTS.maxBodyBytes,
     allowedRoots: Array.isArray(raw.allowedRoots) ? raw.allowedRoots : [],
   }
@@ -507,8 +557,29 @@ export function apply(ctx, config) {
     }
     persist()
 
+    if (options.wait === false) {
+      startInBackground(entry, options.task, options.images ?? [])
+      return { entry, question: null }
+    }
     const outcome = await queueTask(entry, options.task, options.images ?? [])
     return { entry, ...outcome }
+  }
+
+  /**
+   * Queue a turn without holding any response open.
+   *
+   * A turn can outlive every client connection; the session is durable, so the only
+   * thing a held socket adds is a way for the caller to mistake a slow job for a
+   * failed one. Failures are recorded on the entry for a later status read.
+   * @param entry - target session.
+   * @param task - user text.
+   * @param imageRefs - admitted images for the same message.
+   */
+  function startInBackground(entry, task, imageRefs) {
+    void queueTask(entry, task, imageRefs).catch((error) => {
+      entry.error = error instanceof Error ? error.message : String(error)
+      persist()
+    })
   }
 
   /**
@@ -956,16 +1027,24 @@ export function apply(ctx, config) {
         if (task.trim().length === 0) return reply(res, 400, { error: 'task is required' })
         const cwd = resolveCwd(body.cwd)
         const images = await admitImages(body.images, cwd)
-        const { entry, question } = await startRun({
-          task,
-          images,
-          cwd,
-          effort: resolveEffort(body.effort),
-          model: typeof body.model === 'string' ? body.model : settings.model,
-          permission: typeof body.permission === 'string' ? body.permission : settings.permission,
-          approvalMode: resolveApprovalMode(body.approvalMode),
-        })
-        return reply(res, 200, summarize(entry, question))
+        const warm = keepAlive(res, settings.heartbeatMs)
+        try {
+          const { entry, question } = await startRun({
+            task,
+            images,
+            cwd,
+            // Non-blocking: create and queue the turn, then return at once so a long
+            // job never depends on the caller keeping a connection open.
+            wait: body.wait !== false,
+            effort: resolveEffort(body.effort),
+            model: typeof body.model === 'string' ? body.model : settings.model,
+            permission: typeof body.permission === 'string' ? body.permission : settings.permission,
+            approvalMode: resolveApprovalMode(body.approvalMode),
+          })
+          return reply(res, 200, summarize(entry, question))
+        } finally {
+          warm.stop()
+        }
       }
 
       if (route === '/followup') {
@@ -973,8 +1052,17 @@ export function apply(ctx, config) {
         const task = typeof body.task === 'string' ? body.task : ''
         if (task.trim().length === 0) return reply(res, 400, { error: 'task is required' })
         const imageRefs = await admitImages(body.images, entry.cwd)
-        const { question } = await queueTask(entry, task, imageRefs)
-        return reply(res, 200, summarize(entry, question))
+        const warm = keepAlive(res, settings.heartbeatMs)
+        try {
+          if (body.wait === false) {
+            startInBackground(entry, task, imageRefs)
+            return reply(res, 200, summarize(entry))
+          }
+          const { question } = await queueTask(entry, task, imageRefs)
+          return reply(res, 200, summarize(entry, question))
+        } finally {
+          warm.stop()
+        }
       }
 
       if (route === '/answer') {
@@ -984,11 +1072,20 @@ export function apply(ctx, config) {
           return reply(res, 409, { error: 'this session has no question waiting for an answer' })
         }
         const answer = normalizeAnswer(body.answers, pending.questions)
-        pending.answer(answer)
-        // Answering resumes the same turn, so report its next decision point rather
-        // than making the controller guess when to poll.
-        const { question } = await waitForTurn(entry)
-        return reply(res, 200, summarize(entry, question))
+        const warm = keepAlive(res, settings.heartbeatMs)
+        try {
+          pending.answer(answer)
+          // Answering resumes the same turn, so report its next decision point rather
+          // than making the controller guess when to poll.
+          if (body.wait === false) {
+            void waitForTurn(entry)
+            return reply(res, 200, summarize(entry))
+          }
+          const { question } = await waitForTurn(entry)
+          return reply(res, 200, summarize(entry, question))
+        } finally {
+          warm.stop()
+        }
       }
 
       if (route === '/resume') {

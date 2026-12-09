@@ -120,6 +120,18 @@ node dsh-run.mjs --cwd /path/to/project --list
 
 `~/.claude/agents/dsh-worker.md` 是一个 Claude Code 子智能体定义，把「派给 dsh-run、原样带回、带 sessionId」这套约定封装好了。
 
+## 长任务
+
+等待中的响应每 15 秒发一个心跳字节，客户端不会因为"流空闲"而超时断开。
+但更稳的做法是长任务用非阻塞模式：
+
+```json
+{ "task": "...", "cwd": "...", "wait": false }
+```
+
+立即返回 `sessionId` 和 `pending: true`，任务在 DSH 里继续跑，之后用 `dsh_status` 查结果。
+连接断了也不影响任务继续——它从不依赖连接存活。
+
 ## 会话不会消失
 
 之前桥接的会话表只在内存里，插件一重载会话就全没了（DSH 自己的日志其实还在）。

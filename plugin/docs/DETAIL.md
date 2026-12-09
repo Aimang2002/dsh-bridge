@@ -86,6 +86,32 @@ The answerer runs ahead of the composed GUI answerer. Without that ordering, a
 bridge session's approval is claimed by the GUI path — which then waits for a
 browser that a headless run never opens — and the turn hangs indefinitely.
 
+## Long turns and connection liveness
+
+A long job used to look like it had failed: the caller reported a connection error while
+DSH finished the work anyway. Two independent causes:
+
+**1. A silent response stream.** `/ask` wrote nothing while waiting, and clients enforce an
+idle-stream deadline (Claude Code's own default is three minutes). On expiry the caller
+reports a connection failure while the turn keeps running. A waiting response now emits a
+space every `heartbeatMs` (15 s by default) — leading whitespace is legal JSON, so the
+final payload parses unchanged.
+
+**2. The client's own MCP timeout.** Even with heartbeats, holding a call open for many
+minutes can be cut off by the client's MCP tool timeout. Requests accept `wait: false`:
+the session is created and the turn queued, then the call **returns immediately** and the
+work continues in DSH. Poll `dsh_status` for the result. Use this for long jobs.
+
+```json
+// returns at once
+{ "task": "...", "cwd": "...", "wait": false }
+// → { "sessionId": "...", "pending": true }
+```
+
+**The work never depends on the connection staying alive.** Dropping it does not stop DSH;
+the session and its result live in `~/.dsh/external-bridge/sessions.json` and DSH's own log.
+
+
 ## Sessions survive a reload
 
 The bridge registry used to live only in memory, so any plugin reload — a config

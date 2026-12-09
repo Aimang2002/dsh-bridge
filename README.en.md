@@ -114,6 +114,18 @@ node dsh-run.mjs --cwd /path/to/project --list
 `~/.claude/agents/dsh-worker.md` is a Claude Code subagent definition that packages the
 convention: dispatch to `dsh-run`, relay the answer verbatim, carry the session id back.
 
+## Long turns
+
+A waiting response emits a heartbeat byte every 15 seconds, so clients do not cut it off
+for an idle stream. For anything long, prefer the non-blocking form:
+
+```json
+{ "task": "...", "cwd": "...", "wait": false }
+```
+
+It returns the `sessionId` with `pending: true` at once, the turn continues in DSH, and
+`dsh_status` reports the result. Losing the connection never stopped the work.
+
 ## Sessions survive a reload
 
 The registry used to be memory-only, so a reload erased every session (DSH's own logs

@@ -104,7 +104,9 @@ const TOOLS = [
     description:
       'Hand a task to DeepSeek Harness. Creates a real conversation that appears in the DSH desktop app, ' +
       'runs it, and returns DeepSeek\'s final answer plus the session id for follow-ups. Use it for work you ' +
-      'want DeepSeek to do rather than doing it yourself.',
+      'want DeepSeek to do rather than doing it yourself. For a job that may run longer than a couple of ' +
+      'minutes, pass wait:false and poll dsh_status — the turn keeps running in DSH either way, but a long ' +
+      'held call can be cut off by the client\'s own MCP timeout.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -122,6 +124,12 @@ const TOOLS = [
           enum: ['allow', 'deny', 'gui'],
           description:
             'Who answers approval prompts: allow = this client, deny = reject all, gui = the human in the DSH app.',
+        },
+        wait: {
+          type: 'boolean',
+          description:
+            'Default true: wait for the turn to settle and return its answer. Set false for long jobs — ' +
+            'returns the sessionId at once and the work continues in DSH; poll dsh_status for the result.',
         },
         images: {
           type: 'array',
@@ -150,6 +158,10 @@ const TOOLS = [
       properties: {
         sessionId: { type: 'string', description: 'Session id returned by ask_dsh.' },
         task: { type: 'string', description: 'The follow-up instruction.' },
+        wait: {
+          type: 'boolean',
+          description: 'Default true; false returns the sessionId immediately for a long turn.',
+        },
         images: {
           type: 'array',
           description:
