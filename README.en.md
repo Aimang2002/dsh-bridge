@@ -114,6 +114,13 @@ node dsh-run.mjs --cwd /path/to/project --list
 `~/.claude/agents/dsh-worker.md` is a Claude Code subagent definition that packages the
 convention: dispatch to `dsh-run`, relay the answer verbatim, carry the session id back.
 
+## Sessions survive a reload
+
+The registry used to be memory-only, so a reload erased every session (DSH's own logs
+survived). Metadata is now written to `~/.dsh/external-bridge/sessions.json`, the list is
+restored after a reload, and agents are resumed only when next used. A session that
+cannot be resumed stays listed with an `error` explaining why.
+
 ## Questions do not block
 
 DSH asks questions of its own. By default they land in the app's composer, and **unless

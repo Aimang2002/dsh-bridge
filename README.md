@@ -120,6 +120,12 @@ node dsh-run.mjs --cwd /path/to/project --list
 
 `~/.claude/agents/dsh-worker.md` 是一个 Claude Code 子智能体定义，把「派给 dsh-run、原样带回、带 sessionId」这套约定封装好了。
 
+## 会话不会消失
+
+之前桥接的会话表只在内存里，插件一重载会话就全没了（DSH 自己的日志其实还在）。
+现在元数据落盘到 `~/.dsh/external-bridge/sessions.json`，重载后**列表自动恢复**，
+agent 在下次用到时才 resume，历史完整。恢复失败的会话仍留在列表里并带 `error`。
+
 ## 提问不阻塞
 
 DSH 自己也会问问题（`ask_user_question`）。默认它会落在应用的问答界面，

@@ -86,6 +86,22 @@ The answerer runs ahead of the composed GUI answerer. Without that ordering, a
 bridge session's approval is claimed by the GUI path — which then waits for a
 browser that a headless run never opens — and the turn hangs indefinitely.
 
+## Sessions survive a reload
+
+The bridge registry used to live only in memory, so any plugin reload — a config
+edit, a disable/enable cycle, installing another bundle — erased every session from
+the list even though DSH's own logs were intact. Now:
+
+- metadata is written to `~/.dsh/external-bridge/sessions.json` on every change
+- reactivation **restores the list**, with entries marked `restored: true`
+- the agent is **resumed on first use** (`followup`, `answer`, or `resume`), so history
+  is preserved without spinning up thirty agents just to render a list
+- a session that cannot be resumed is **still listed**, with the reason in `error`
+- a damaged registry is never overwritten, so the ids remain recoverable
+
+`restored: true` means "no live agent yet", not "the session is gone".
+
+
 ## Questions (`ask_user_question`)
 
 DSH asks questions of its own. They arrive as `user-questions/request`, the same

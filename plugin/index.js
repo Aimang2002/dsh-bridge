@@ -78,6 +78,56 @@ function writeEndpoint(port, protocol, basePath) {
   })
 }
 
+/** Versioned shape of the durable bridge registry. */
+const STORE_VERSION = 1
+
+/**
+ * Read the persisted session registry.
+ *
+ * The registry used to live only in memory, so any plugin reload erased every
+ * bridge session even though DSH's own logs survived. This file is what makes a
+ * session survive a reload: metadata is restored eagerly, and the agent is
+ * resumed on demand.
+ * @returns restored entries, or an empty list when absent or unreadable.
+ */
+function readStore() {
+  const file = path.join(bridgeDir(), 'sessions.json')
+  let raw
+  try {
+    raw = fs.readFileSync(file, 'utf8')
+  } catch (error) {
+    // A missing file is the normal first run; any other failure means the registry
+    // exists but cannot be trusted, and callers must not overwrite it.
+    return { sessions: [], healthy: error?.code === 'ENOENT' }
+  }
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed?.version !== STORE_VERSION || !Array.isArray(parsed.sessions)) {
+      return { sessions: [], healthy: false }
+    }
+    return {
+      sessions: parsed.sessions.filter((s) => typeof s?.sessionId === 'string' && typeof s?.cwd === 'string'),
+      healthy: true,
+    }
+  } catch {
+    return { sessions: [], healthy: false }
+  }
+}
+
+/**
+ * Replace the persisted registry atomically, so a crash mid-write cannot leave a
+ * truncated file that would lose every session.
+ * @param sessions - serializable metadata records, newest first.
+ */
+function writeStore(sessions) {
+  const dir = bridgeDir()
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = path.join(dir, 'sessions.json')
+  const temp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(temp, JSON.stringify({ version: STORE_VERSION, sessions }, null, 2) + '\n', { mode: 0o600 })
+  fs.renameSync(temp, file)
+}
+
 /** Constant-time bearer comparison; a missing or foreign scheme never matches. */
 function authorized(req, token) {
   const raw = req.headers['authorization']
@@ -177,7 +227,7 @@ function visibleText(message) {
 export const name = 'dsh-external-bridge'
 
 /** Services this plugin cannot work without. */
-export const inject = ['webServer', 'agents', 'permissionPresets', 'attachments']
+export const inject = ['webServer', 'agents', 'permissionPresets', 'attachments', 'sessionPersistence']
 
 /**
  * Register authenticated inbound routes that create GUI-visible sessions.
@@ -205,6 +255,85 @@ export function apply(ctx, config) {
   const entries = new Map()
   /** Every approval dispatch this plugin observed, for diagnosis via /health. */
   const approvalTrace = []
+
+  // ------------------------------------------------------------ durability
+
+  /** Metadata worth surviving a reload; live handles and waiters are never written. */
+  function serializable(entry) {
+    return {
+      sessionId: entry.sessionId,
+      cwd: entry.cwd,
+      preset: entry.preset ?? null,
+      model: entry.model,
+      effort: entry.effort,
+      permission: entry.permission,
+      approvalMode: entry.approvalMode,
+      workspace: typeof entry.workspace === 'string' ? entry.workspace : null,
+      text: entry.text,
+      turns: entry.turns,
+      imagesSeen: entry.imagesSeen ?? 0,
+      createdAt: entry.createdAt,
+      error: entry.error ?? null,
+    }
+  }
+
+  /**
+   * Write the registry to disk.
+   *
+   * Called after every state change rather than on a timer: the whole point is that
+   * a reload or a crash must not lose the list, and these writes are a few hundred
+   * bytes.
+   */
+  function persist() {
+    if (!storeWritable) {
+      logOnce('store-frozen', 'the session registry is unreadable; refusing to overwrite it')
+      return
+    }
+    try {
+      const records = [...entries.values()]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map(serializable)
+      writeStore(records)
+    } catch (error) {
+      // A failed write must never fail the request that triggered it.
+      logOnce('persist', `could not write the session registry: ${String(error)}`)
+    }
+  }
+
+  /** Report a recurring internal problem once instead of on every request. */
+  const loggedOnce = new Set()
+  // Set when the stored registry could not be read. Writing then would replace a
+  // damaged file with an empty list and destroy the only copy of the session ids.
+  let storeWritable = true
+  function logOnce(key, message) {
+    if (loggedOnce.has(key)) return
+    loggedOnce.add(key)
+    console.error(`[external-bridge] ${message}`)
+  }
+
+  // Restore the registry before serving anything, so a reload no longer empties
+  // `/sessions`. Agents are not resumed here — each entry reports `restored: true`
+  // and the agent is created on the next followup or answer.
+  const stored = readStore()
+  storeWritable = stored.healthy
+  if (!stored.healthy) {
+    logOnce('store-damaged', 'the session registry could not be read; existing sessions stay on disk but are not listed')
+  }
+  for (const record of stored.sessions) {
+    entries.set(record.sessionId, {
+      ...record,
+      handle: null,
+      agent: null,
+      tools: [],
+      approvals: [],
+      turnWaiter: null,
+      pendingQuestion: null,
+      questionWaiter: null,
+      questionTrace: [],
+      restored: true,
+      createdAt: typeof record.createdAt === 'number' ? record.createdAt : Date.now(),
+    })
+  }
 
   // Answer approvals for bridge sessions.
   //
@@ -318,6 +447,7 @@ export function apply(ctx, config) {
         const waiter = entry.turnWaiter
         entry.turnWaiter = null
         entry.turns += 1
+        persist()
         if (waiter !== null) waiter('turn-end')
         return
       }
@@ -357,39 +487,116 @@ export function apply(ctx, config) {
     entries.set(sessionId, entry)
 
     try {
-      // A bare `agents.create` produces an agent with only globally scoped tools.
-      // The preset is what composes a normal session's tool set, so resolve and
-      // mount the same default preset the GUI's own new-session path uses.
-      const presets = ctx.get('agentPresets')
-      const presetId = presets === undefined ? undefined : (await presets.resolve(undefined)).id
-      entry.preset = presetId
-
-      const handle = await ctx.agents.create({
-        sessionId,
-        meta: { cwd: options.cwd, ...(presetId === undefined ? {} : { agentPreset: presetId }) },
-        agentOptions: { provider: settings.provider, model: options.model, reasoningEffort: options.effort },
-        setup: async (agentCtx) => {
-          if (presets !== undefined && presetId !== undefined) {
-            await presets.mount(agentCtx, presetId)
-          }
-        },
-      })
-      entry.handle = handle
-      ctx.permissionPresets.set(handle.agent.session, options.permission)
-      entry.agent = handle.agent
-
+      await createAgent(entry)
       // Without a Workspace attachment the session persists but never appears in
       // the sidebar: the sidebar lists Workspace members, not raw session logs.
       // Attaching requires the Workspace path to equal the session cwd exactly,
       // so reuse the Workspace for this directory or create one.
       entry.workspace = await attachToWorkspace(options.cwd, sessionId)
     } catch (error) {
-      entries.delete(sessionId)
+      // Only an agent that never came to life is discarded. Once a session exists it
+      // stays listed — the whole point of the registry is that a transient failure
+      // must not make the conversation vanish.
+      if (entry.handle === null) {
+        entries.delete(sessionId)
+        throw error
+      }
+      entry.error = error instanceof Error ? error.message : String(error)
+      persist()
       throw error
     }
+    persist()
 
     const outcome = await queueTask(entry, options.task, options.images ?? [])
     return { entry, ...outcome }
+  }
+
+  /**
+   * Compose the agent for a brand-new entry and bind it to that entry.
+   *
+   * A bare `agents.create` produces an agent with only globally scoped tools, so the
+   * default preset has to be resolved and mounted — that is what gives a normal
+   * session its tool set.
+   * @param entry - entry already registered in memory.
+   */
+  async function createAgent(entry) {
+    const presets = ctx.get('agentPresets')
+    const presetId = presets === undefined ? undefined : (await presets.resolve(undefined)).id
+    entry.preset = presetId ?? null
+
+    const handle = await ctx.agents.create({
+      sessionId: entry.sessionId,
+      meta: { cwd: entry.cwd, ...(presetId === undefined ? {} : { agentPreset: presetId }) },
+      agentOptions: { provider: settings.provider, model: entry.model, reasoningEffort: entry.effort },
+      setup: async (agentCtx) => {
+        if (presets !== undefined && presetId !== undefined) {
+          await presets.mount(agentCtx, presetId)
+        }
+      },
+    })
+    bindAgent(entry, handle)
+  }
+
+  /**
+   * Re-attach a restored entry to its persisted Session.
+   *
+   * `agents.resume` reads the log and rebuilds the agent, so a session that outlived
+   * a reload keeps its history. Anything the entry recorded (model, effort, sandbox
+   * tier) is re-applied, because those are live choices the Session may not carry.
+   * @param entry - restored entry with no live handle.
+   */
+  async function resumeAgent(entry) {
+    const presets = ctx.get('agentPresets')
+    const presetId = entry.preset ?? (presets === undefined ? undefined : (await presets.resolve(undefined)).id)
+
+    const handle = await ctx.agents.resume({
+      resumeSessionId: entry.sessionId,
+      agentOptions: { provider: settings.provider, model: entry.model, reasoningEffort: entry.effort },
+      setup: async (agentCtx) => {
+        if (presets !== undefined && presetId !== undefined && presetId !== null) {
+          await presets.mount(agentCtx, presetId)
+        }
+      },
+    })
+    bindAgent(entry, handle)
+    if (entry.effort) {
+      handle.agent.model.select({
+        provider: settings.provider,
+        model: entry.model,
+        reasoningEffort: entry.effort,
+      })
+    }
+    persist()
+  }
+
+  /** Shared post-creation binding: store the handle, apply the saved policy. */
+  function bindAgent(entry, handle) {
+    entry.handle = handle
+    entry.agent = handle.agent
+    entry.restored = false
+    entry.error = null
+    try {
+      ctx.permissionPresets.set(handle.agent.session, entry.permission)
+    } catch (error) {
+      logOnce(`permission:${entry.sessionId}`, `could not re-apply the sandbox tier: ${String(error)}`)
+    }
+  }
+
+  /**
+   * Ensure the entry has a live agent, resuming a restored one on first use.
+   * @param entry - any bridge entry.
+   */
+  async function ensureAgent(entry) {
+    if (entry.handle !== null && entry.agent !== null) return
+    try {
+      await resumeAgent(entry)
+    } catch (error) {
+      // Keep the entry and record why: a session that cannot be resumed is still a
+      // listed session, and the caller needs the reason rather than a vanished id.
+      entry.error = error instanceof Error ? error.message : String(error)
+      persist()
+      throw error
+    }
   }
 
   /**
@@ -470,11 +677,25 @@ export function apply(ctx, config) {
    * @param imageRefs - durable image references placed into the same message.
    */
   async function queueTask(entry, task, imageRefs = []) {
+    // A restored entry has no live agent until this point.
+    await ensureAgent(entry)
     entry.text = ''
     entry.tools = []
+    entry.error = null
     if (imageRefs.length > 0) entry.imagesSeen = (entry.imagesSeen ?? 0) + imageRefs.length
     const outcome = waitForTurn(entry)
-    entry.agent.followup(userMessage(task, imageRefs))
+    try {
+      entry.agent.followup(userMessage(task, imageRefs))
+    } catch (error) {
+      // The prompt never entered the queue; report it instead of waiting a full turn
+      // budget for a turn that will never start.
+      entry.turnWaiter = null
+      entry.questionWaiter = null
+      entry.error = error instanceof Error ? error.message : String(error)
+      persist()
+      throw error
+    }
+    persist()
     return outcome
   }
 
@@ -583,6 +804,10 @@ export function apply(ctx, config) {
       // Present only when the agent is blocked on a DSH question: the controller
       // answers it with /answer, or escalates to its own human.
       question: question ?? snapshotQuestion(entry),
+      // True when this entry came back from disk and has no live agent yet; the
+      // next followup or answer resumes it from its persisted Session.
+      restored: entry.handle === null,
+      error: entry.error ?? null,
     }
   }
 
@@ -766,15 +991,26 @@ export function apply(ctx, config) {
         return reply(res, 200, summarize(entry, question))
       }
 
+      if (route === '/resume') {
+        const entry = requireEntry(body)
+        // Explicitly re-attach a restored entry; harmless when already live.
+        await ensureAgent(entry)
+        return reply(res, 200, summarize(entry))
+      }
+
       if (route === '/effort') {
         const entry = requireEntry(body)
         const effort = resolveEffort(body.effort)
-        entry.agent.model.select({
-          provider: settings.provider,
-          model: entry.model,
-          reasoningEffort: effort,
-        })
         entry.effort = effort
+        // A restored entry has no agent yet; resumeAgent re-applies this choice.
+        if (entry.agent !== null) {
+          entry.agent.model.select({
+            provider: settings.provider,
+            model: entry.model,
+            reasoningEffort: effort,
+          })
+        }
+        persist()
         return reply(res, 200, summarize(entry))
       }
 
@@ -782,27 +1018,31 @@ export function apply(ctx, config) {
         const entry = requireEntry(body)
         const permission = typeof body.permission === 'string' ? body.permission : ''
         ctx.permissionPresets.resolve(permission) // throws on an unknown preset
-        ctx.permissionPresets.set(entry.agent.session, permission)
         entry.permission = permission
+        if (entry.agent !== null) ctx.permissionPresets.set(entry.agent.session, permission)
+        persist()
         return reply(res, 200, summarize(entry))
       }
 
       if (route === '/approval-mode') {
         const entry = requireEntry(body)
         entry.approvalMode = resolveApprovalMode(body.approvalMode)
+        persist()
         return reply(res, 200, summarize(entry))
       }
 
       if (route === '/stop') {
         const entry = requireEntry(body)
-        entry.agent.cancel({ kind: 'user' })
+        if (entry.agent !== null) entry.agent.cancel({ kind: 'user' })
         return reply(res, 200, summarize(entry))
       }
 
       if (route === '/dispose') {
         const entry = requireEntry(body)
         entries.delete(entry.sessionId)
-        await entry.handle.dispose().catch(() => {})
+        persist()
+        // A restored entry was never live; disposing it only forgets the record.
+        await entry.handle?.dispose().catch(() => {})
         return reply(res, 200, { disposed: entry.sessionId })
       }
 
@@ -822,6 +1062,10 @@ export function apply(ctx, config) {
   // Release every agent this plugin owns when the plugin unloads.
   ctx.effect(() => () => {
     disposeRoute()
+    // Persist before tearing down: this is exactly the reload path that used to make
+    // every session disappear. The written registry is what the next activation
+    // restores from.
+    persist()
     for (const entry of entries.values()) {
       void entry.handle?.dispose().catch(() => {})
     }
