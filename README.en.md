@@ -93,6 +93,7 @@ Use dsh to have DeepSeek implement X in /path/to/project; I'll verify when it's 
 | `set_dsh_approval_mode` | Choose who answers approval prompts |
 | `stop_dsh` | Cancel the running turn, keeping the conversation |
 | `answer_dsh` | Answer a question DSH is blocked on and let the same turn continue |
+| `set_dsh_team` | Turn Agent Teams on or off (use `team: true` at creation) |
 
 ## Form A: the ACP client
 

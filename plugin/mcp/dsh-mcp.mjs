@@ -125,6 +125,12 @@ const TOOLS = [
           description:
             'Who answers approval prompts: allow = this client, deny = reject all, gui = the human in the DSH app.',
         },
+        team: {
+          type: 'boolean',
+          description:
+            'Enable Agent Teams (a durable shared task board across subagents) for this session. ' +
+            'Off by default, matching DSH. When on, the team_task_* tools and the shared task board appear.',
+        },
         wait: {
           type: 'boolean',
           description:
@@ -234,6 +240,20 @@ const TOOLS = [
     },
   },
   {
+    name: 'set_dsh_team',
+    description:
+      'Turn Agent Teams on or off for an existing session. Enabling gives the session the shared task board ' +
+      'and its team_task_* tools from the next step; subagents it spawns inherit it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        team: { type: 'boolean' },
+      },
+      required: ['sessionId', 'team'],
+    },
+  },
+  {
     name: 'stop_dsh',
     description: 'Cancel the running turn of a DeepSeek Harness session without discarding the conversation.',
     inputSchema: {
@@ -285,6 +305,8 @@ async function executeTool(name, args) {
       return call('/stop', args)
     case 'answer_dsh':
       return call('/answer', args)
+    case 'set_dsh_team':
+      return call('/team', args)
     default:
       throw new Error(`unknown tool ${name}`)
   }

@@ -27,6 +27,8 @@ const DEFAULTS = {
   // Spacing of keepalive bytes on a waiting response. Comfortably below the
   // idle-stream deadline clients typically enforce.
   heartbeatMs: 15_000,
+  // Agent Teams (shared task board) is off by default in DSH itself; keep parity.
+  team: false,
   // Base64 inflates bytes by 4/3, and a pasted screenshot is routinely a few MiB,
   // so a text-sized cap would reject the image form outright. The path form does
   // not travel through the body and is unaffected by this limit.
@@ -296,6 +298,7 @@ export function apply(ctx, config) {
     heartbeatMs: Number.isFinite(raw.heartbeatMs) && raw.heartbeatMs >= 1000
       ? raw.heartbeatMs
       : DEFAULTS.heartbeatMs,
+    team: typeof raw.team === 'boolean' ? raw.team : DEFAULTS.team,
     maxBodyBytes: Number.isFinite(raw.maxBodyBytes) ? raw.maxBodyBytes : DEFAULTS.maxBodyBytes,
     allowedRoots: Array.isArray(raw.allowedRoots) ? raw.allowedRoots : [],
   }
@@ -318,6 +321,7 @@ export function apply(ctx, config) {
       effort: entry.effort,
       permission: entry.permission,
       approvalMode: entry.approvalMode,
+      team: entry.team === true,
       workspace: typeof entry.workspace === 'string' ? entry.workspace : null,
       text: entry.text,
       turns: entry.turns,
@@ -532,6 +536,7 @@ export function apply(ctx, config) {
       permission: options.permission,
       effort: options.effort,
       model: options.model,
+      team: options.team === true,
       createdAt: Date.now(),
     }
     entries.set(sessionId, entry)
@@ -605,7 +610,7 @@ export function apply(ctx, config) {
         }
       },
     })
-    bindAgent(entry, handle)
+    await bindAgent(entry, handle)
   }
 
   /**
@@ -629,7 +634,7 @@ export function apply(ctx, config) {
         }
       },
     })
-    bindAgent(entry, handle)
+    await bindAgent(entry, handle)
     if (entry.effort) {
       handle.agent.model.select({
         provider: settings.provider,
@@ -650,6 +655,33 @@ export function apply(ctx, config) {
       ctx.permissionPresets.set(handle.agent.session, entry.permission)
     } catch (error) {
       logOnce(`permission:${entry.sessionId}`, `could not re-apply the sandbox tier: ${String(error)}`)
+    }
+    return applyTeamMode(entry)
+  }
+
+  /**
+   * Mirror the session's Team choice onto the live agent.
+   *
+   * Team mode is a per-session flag (`team/mode` in the log) that gates the shared
+   * task-board tools through `when: agent => agentTeams.isEnabled(agent)`, so it has
+   * to be set before the first step or the tools are absent for that step. The
+   * service is optional: compositions without `dsh-agent-team` simply have no Team.
+   * @param entry - entry with a live agent.
+   */
+  async function applyTeamMode(entry) {
+    const teams = ctx.get('agentTeams')
+    if (teams === undefined || entry.agent === null) return
+    try {
+      const wanted = entry.team === true
+      if (teams.isEnabled(entry.agent) === wanted) return
+      // Awaited: the mode is a session event, and the tool gate reads it when a step
+      // is prepared. Returning before it is appended makes the first step of a
+      // just-enabled session miss the team tools entirely.
+      await teams.setEnabled(entry.agent, wanted)
+    } catch (error) {
+      entry.error = `could not set team mode: ${error instanceof Error ? error.message : String(error)}`
+      persist()
+      logOnce(`team:${entry.sessionId}`, entry.error)
     }
   }
 
@@ -878,6 +910,10 @@ export function apply(ctx, config) {
       // True when this entry came back from disk and has no live agent yet; the
       // next followup or answer resumes it from its persisted Session.
       restored: entry.handle === null,
+      team: entry.team === true,
+      // What the Team service actually reports for this agent right now. It can differ
+      // from `team` for a moment after a toggle, which is why it is reported at all.
+      teamActive: teamActiveOf(entry),
       error: entry.error ?? null,
     }
   }
@@ -934,6 +970,17 @@ export function apply(ctx, config) {
       }
     }
     return { answers: items }
+  }
+
+  /** Live Team state as the service sees it, or undefined when Team is not composed. */
+  function teamActiveOf(entry) {
+    const teams = ctx.get('agentTeams')
+    if (teams === undefined || entry.agent === null) return undefined
+    try {
+      return teams.isEnabled(entry.agent)
+    } catch {
+      return undefined
+    }
   }
 
   function requireEntry(body) {
@@ -1040,6 +1087,7 @@ export function apply(ctx, config) {
             model: typeof body.model === 'string' ? body.model : settings.model,
             permission: typeof body.permission === 'string' ? body.permission : settings.permission,
             approvalMode: resolveApprovalMode(body.approvalMode),
+            team: typeof body.team === 'boolean' ? body.team : settings.team,
           })
           return reply(res, 200, summarize(entry, question))
         } finally {
@@ -1093,6 +1141,24 @@ export function apply(ctx, config) {
         // Explicitly re-attach a restored entry; harmless when already live.
         await ensureAgent(entry)
         return reply(res, 200, summarize(entry))
+      }
+
+      if (route === '/team') {
+        const entry = requireEntry(body)
+        const wanted = body.team === true
+        const turningOn = wanted && entry.team !== true
+        entry.team = wanted
+        await applyTeamMode(entry)
+        persist()
+        const summary = summarize(entry)
+        if (turningOn && entry.turns > 0) {
+          // Enabling after a session has started records the choice but cannot add the
+          // team tools: they are materialized into the agent's tool view at creation.
+          // Turning Team OFF mid-session does take effect, so only this direction warns.
+          summary.note = 'team mode recorded, but the team tools only appear in a session '
+            + 'created with team:true; start a new session to use the shared task board'
+        }
+        return reply(res, 200, summary)
       }
 
       if (route === '/effort') {

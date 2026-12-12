@@ -101,6 +101,7 @@ MCP 服务器不需要参数：它从 `~/.dsh/external-bridge/` 读端点文件�
 | `set_dsh_approval_mode` | 改审批由谁应答 |
 | `stop_dsh` | 取消当前这一轮，保留会话 |
 | `answer_dsh` | 回答 DSH 正在等的问题，让同一轮继续 |
+| `set_dsh_team` | 开/关智能体团队（需创建时指定 `team: true`） |
 
 ## 形态 A：ACP 客户端
 

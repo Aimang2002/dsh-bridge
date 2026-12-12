@@ -44,6 +44,7 @@ override that when the app runs with a different harness home.
 | `set_dsh_approval_mode` | Choose who answers approval prompts. |
 | `stop_dsh` | Cancel the running turn, keeping the conversation. |
 | `answer_dsh` | Answer a question DSH is blocked on and let the same turn continue. |
+| `set_dsh_team` | Turn Agent Teams on or off for a session (prefer at creation) |
 
 ## Images
 
@@ -85,6 +86,33 @@ Three modes, per session, changeable while it runs:
 The answerer runs ahead of the composed GUI answerer. Without that ordering, a
 bridge session's approval is claimed by the GUI path — which then waits for a
 browser that a headless run never opens — and the turn hangs indefinitely.
+
+## Agent Teams
+
+DSH ships **Agent Teams**: a subagent tree sharing one durable task board
+(`@deepseek-ai/dsh-agent-team`) with `team_task_create`, `team_task_list`,
+`team_task_get`, and `team_task_update`. It is **off by default** in DSH and enabled per
+session.
+
+This plugin can turn it on from the bridge side:
+
+```json
+{ "task": "...", "cwd": "...", "team": true }
+```
+
+The four tools are then available from the model's first step, subagents inherit the
+mode, and the app's Agent Teams panel shows the same board.
+
+**Enable it when the session is created.** Turning Team *off* mid-session works — the
+tools disappear on the next step — but turning it *on* mid-session does not add them:
+Team tools enter the agent's tool view at creation. Start a session with `team: true`
+to use the board.
+
+The `/team` route returns a `note` saying so when asked to enable mid-session.
+
+Evidence: created with team → the model listed and successfully called all four tools;
+enabled mid-session → tools missing; disabled mid-session → tools disappeared.
+
 
 ## Long turns and connection liveness
 
